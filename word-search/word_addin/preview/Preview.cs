@@ -55,8 +55,8 @@ namespace HebDocSearch.WordAddin
                         foreach (int narrow in new[] { 320, 270 })
                             Render(tag + "-9-narrow-" + narrow, theme, scale, v =>
                             {
+                                v.SetOptions(1, 0, 1, 3, true, true);
                                 v.HeadingsOnly = true;
-                                v.SetOptions(1, 0, 1, 3, true, false);
                                 v.ShowOutline(Outline(), false);
                                 v.SetCurrent(3, 14);
                             }, width: narrow, height: 560);
