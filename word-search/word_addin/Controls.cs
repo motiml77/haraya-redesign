@@ -197,7 +197,7 @@ namespace HebDocSearch.WordAddin
             get
             {
                 if (M == null) return 100;
-                return M.S(10) + Draw.Width(_key, M.Body) + M.S(4) + Draw.Width(_value, M.BodyBold) + M.S(6) + M.S(12) + M.S(6);
+                return M.S(8) + Draw.Width(_key, M.Caption) + M.S(3) + Draw.Width(_value, M.CaptionBold) + M.S(4) + M.S(9) + M.S(5);
             }
         }
 
@@ -216,15 +216,21 @@ namespace HebDocSearch.WordAddin
                 val = Draw.Mix(val, T.PaneBg, 0.45f);
                 border = Draw.Mix(border, T.PaneBg, 0.45f);
             }
-            Draw.Box(g, new Rectangle(0, 0, Width, Height), M.S(6), bg, border, 1f);
-            int x = Width - M.S(10);
-            int kw = Draw.Width(_key, M.Body);
-            Draw.Text(g, _key, M.Body, new Rectangle(x - kw, 0, kw + 1, Height), key);
-            x -= kw + M.S(4);
-            int arrow = M.S(12);
-            int vw = Math.Min(Draw.Width(_value, M.BodyBold), x - M.S(6) - arrow - M.S(4));
-            Draw.Text(g, _value, M.BodyBold, new Rectangle(x - vw, 0, vw + 1, Height), val);
-            Draw.Chevron(g, new RectangleF(M.S(6), (Height - arrow) / 2f, arrow, arrow), val, Math.Max(1.3f, M.Scale * 1.4f), 'd');
+            // קומפקטי: גופן קטן ושוליים צרים, כדי ששני השבבים ולחצן המצב ייכנסו בשורה אחת. בחלונית צרה מאוד
+            // הערך מתקצר (…), ואם אין מקום גם לו – בלי "מילים:" / "מרחק:" (הסבר מלא בתיאור הצף)
+            Draw.Box(g, new Rectangle(0, 0, Width, Height), M.S(5), bg, border, 1f);
+            int arrow = M.S(9);
+            int x = Width - M.S(8);
+            int kw = Draw.Width(_key, M.Caption);
+            int need = kw + M.S(3) + Math.Min(Draw.Width(_value, M.CaptionBold), M.S(40)) + M.S(4) + arrow + M.S(5);
+            if (need <= x)
+            {
+                Draw.Text(g, _key, M.Caption, new Rectangle(x - kw, 0, kw + 1, Height), key);
+                x -= kw + M.S(3);
+            }
+            int vw = Math.Max(0, Math.Min(Draw.Width(_value, M.CaptionBold), x - M.S(4) - arrow - M.S(5)));
+            Draw.Text(g, _value, M.CaptionBold, new Rectangle(x - vw, 0, vw + 1, Height), val);
+            Draw.Chevron(g, new RectangleF(M.S(5), (Height - arrow) / 2f, arrow, arrow), val, Math.Max(1.2f, M.Scale * 1.25f), 'd');
         }
 
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }

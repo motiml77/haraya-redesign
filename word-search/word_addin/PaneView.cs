@@ -167,23 +167,31 @@ namespace HebDocSearch.WordAddin
             Search.SetBounds(pad, y, Math.Max(10, w - 2 * pad), Search.PreferredHeight);
             y = Search.Bottom + _m.S(8);
 
-            // שבבים – מימין לשמאל, וגולשים לשורה נוספת כשאין מקום. בקצה השמאלי – לחצן מצב כהה / בהיר.
-            int chipH = _m.S(26), x = w - pad, rowTop = y;
-            int modeB = _m.S(24);
+            // שבבים – מימין לשמאל, ובקצה השמאלי לחצן מצב כהה / בהיר: תמיד בשורה אחת. כשאין מקום לגודל
+            // המלא, השבבים מתחלקים במקום שיש (הערך מתקצר), ולא גולשים לשורה נוספת.
+            int chipH = _m.S(22), gap = _m.S(5), x = w - pad;
+            int modeB = _m.S(22);
             _mode.SetBounds(pad, y + (chipH - modeB) / 2, modeB, modeB);
-            int chipsLeft = _mode.Right + _m.S(6);
-            foreach (var chip in new[] { _words, _dist })
+            int room = Math.Max(0, w - pad - (_mode.Right + gap) - gap);
+            int pw = _words.PreferredWidth, pd = _dist.PreferredWidth;
+            int ww = pw, dw = pd;
+            if (pw + pd > room)
             {
-                int cw = Math.Min(chip.PreferredWidth, w - pad - chipsLeft);
-                if (x - cw < chipsLeft && x != w - pad)
-                {
-                    rowTop += chipH + _m.S(6);
-                    x = w - pad;
-                }
-                chip.SetBounds(x - cw, rowTop, cw, chipH);
-                x -= cw + _m.S(6);
+                // קודם מקצרים את הרחב מביניהם, ואחר כך את שניהם באותה מידה
+                int over = pw + pd - room;
+                int big = Math.Max(pw, pd), small = Math.Min(pw, pd);
+                int cut = Math.Min(over, big - small);
+                if (pw >= pd) ww -= cut; else dw -= cut;
+                over -= cut;
+                ww -= (over + 1) / 2;
+                dw -= over / 2;
+                ww = Math.Max(_m.S(34), ww);
+                dw = Math.Max(_m.S(34), dw);
             }
-            y = rowTop + chipH + _m.S(10);
+            _words.SetBounds(x - ww, y, ww, chipH);
+            x -= ww + gap;
+            _dist.SetBounds(x - dw, y, dw, chipH);
+            y += chipH + _m.S(10);
 
             // שורת המספר והמעבר בין התוצאות (כמו ב-Word: ⌄ ⌃ משמאל)
             int rowH = _m.S(26), b = _m.S(24);

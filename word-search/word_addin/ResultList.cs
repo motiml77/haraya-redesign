@@ -31,6 +31,7 @@ namespace HebDocSearch.WordAddin
         public int Covered, Terms;
         public bool HeadingHit;                       // חיפוש בכותרות בלבד: התוצאה היא הכותרת עצמה
         public bool Outline;                          // שורה ברשימת הכותרות של המסמך (מוזחת לפי הרמה)
+        internal bool SiblingAbove;                   // ברשימת הכותרות: יש מעליה כותרת מאותה רמה, תחת אותו הורה
         public string NoPathText = "";                // מה לכתוב כשאין כותרת מעל
         public List<int[]> Ranges = new List<int[]>();
         public string[] Path = new string[0];
@@ -93,10 +94,26 @@ namespace HebDocSearch.WordAddin
         {
             int scroll = _scroll, sel = _sel;
             _items = items ?? new List<ResultItem>();
+            MarkSiblings(_items);
             _sel = keepPlace && sel < _items.Count ? sel : -1;       // רענון של אותה רשימה – נשארים במקום
             _hover = -1;
             _scroll = keepPlace ? scroll : 0;
             Relayout();
+        }
+
+        /// <summary>ברשימת הכותרות: לכל כותרת – האם יש מעליה "אחות" (אותה רמה, בלי כותרת גבוהה יותר ביניהן).
+        /// ביניהן יצויר קו דק.</summary>
+        static void MarkSiblings(List<ResultItem> items)
+        {
+            var seen = new bool[11];
+            foreach (var it in items)
+            {
+                if (!it.Outline) continue;
+                int l = Math.Min(10, Math.Max(1, it.Level));
+                it.SiblingAbove = seen[l];
+                seen[l] = true;
+                for (int k = l + 1; k < seen.Length; k++) seen[k] = false;    // כותרת חדשה – הילדים שלה מתחילים מחדש
+            }
         }
 
         public void SetMessage(Bitmap image, string title, string[] lines, bool warn)
@@ -366,10 +383,17 @@ namespace HebDocSearch.WordAddin
 
             if (it.Outline)
             {
-                // כותרת ברשימת הכותרות: רק הטקסט, מוזח לפי הרמה; כותרת עליונה מודגשת ומעליה קו דק
+                // כותרת ברשימת הכותרות: רק הטקסט, מוזח לפי הרמה. כותרת עליונה מודגשת ומעליה קו לכל הרוחב;
+                // בין כותרות מאותה רמה (תחת אותו הורה) – קו דק ובהיר יותר, מהמקום שבו הן מתחילות
                 if (it.Level <= 1 && index > 0)
                     using (var pen = new Pen(_t.Separator))
                         g.DrawLine(pen, Gutter, y, ClientSize.Width, y);
+                else if (it.Level > 1 && it.SiblingAbove)
+                {
+                    int right = TextLeft + ItemWidth(it, TextWidth) + _m.S(2);
+                    using (var pen = new Pen(Draw.Mix(_t.Separator, _t.PaneBg, 0.35f)))
+                        g.DrawLine(pen, TextLeft, y, right, y);
+                }
                 var area = new RectangleF(TextLeft, y + OutlinePad(it), ItemWidth(it, TextWidth), it.TextHeight + 2);
                 var hint = g.TextRenderingHint;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;

@@ -51,6 +51,15 @@ namespace HebDocSearch.WordAddin
                             v.ShowOutline(Outline(), false);
                             v.SetCurrent(3, 14);
                         });
+                        // חלונית צרה: השבבים ולחצן המצב בשורה אחת
+                        foreach (int narrow in new[] { 320, 270 })
+                            Render(tag + "-9-narrow-" + narrow, theme, scale, v =>
+                            {
+                                v.HeadingsOnly = true;
+                                v.SetOptions(1, 0, 1, 3, true, false);
+                                v.ShowOutline(Outline(), false);
+                                v.SetCurrent(3, 14);
+                            }, width: narrow, height: 560);
                         Render(tag + "-4-empty", theme, scale, v =>
                         {
                             v.Query = "איסור ייחוד";
@@ -83,9 +92,10 @@ namespace HebDocSearch.WordAddin
             }
         }
 
-        static void Render(string name, Theme theme, float scale, Action<PaneView> setup, bool menu = false, bool distance = false)
+        static void Render(string name, Theme theme, float scale, Action<PaneView> setup, bool menu = false, bool distance = false,
+                           int width = 400, int height = 860)
         {
-            int w = (int)(400 * scale), h = (int)(860 * scale);
+            int w = (int)(width * scale), h = (int)(height * scale);
             using (var form = new BigForm
             {
                 FormBorderStyle = FormBorderStyle.None,
