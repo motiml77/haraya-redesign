@@ -510,7 +510,7 @@ namespace HebDocSearch.WordAddin
                 if (next.NeedsRead)
                 {
                     // קריאת הטקסט היא קריאה אחת שאי אפשר לחלק – מחכים להפסקה קצרה בהקלדה
-                    if (TypingIdleMs() >= (FocusGuard.InAddIn ? 1000 : 350) && !MouseButtonDown() && WordAvailable())
+                    if (TypingIdleMs() >= (FocusGuard.InAddIn ? 1000 : 350) && !FocusGuard.MouseBusy() && WordAvailable())
                         FocusGuard.Run(() => BeginRead(next));
                 }
                 else
@@ -540,7 +540,8 @@ namespace HebDocSearch.WordAddin
             int typing = TypingIdleMs();
             if (typing < 100) return 0;
             int budget = typing < 1000 ? 12 : typing < 5000 ? 30 : 80;
-            if (MouseButtonDown()) return Math.Min(budget, 8);
+            // לחיצה / סימון / גרירה בעכבר (ורגע אחריהם): לא נוגעים במסמך – זה מפריע לסימון ולהזזת הסמן
+            if (FocusGuard.MouseBusy()) return 0;
             if (IdleMs() < 400) return Math.Min(budget, 16);          // העכבר זז / גלילה
             return budget;
         }
@@ -548,7 +549,6 @@ namespace HebDocSearch.WordAddin
         /// <summary>זמן מההקשה האחרונה (ואם אין "וו" למקלדת – מכל קלט, כמו קודם).</summary>
         static int TypingIdleMs() => Typing.Active ? Typing.IdleMs : IdleMs();
 
-        static bool MouseButtonDown() => GetAsyncKeyState(0x01) < 0 || GetAsyncKeyState(0x02) < 0;
 
         void QueueOpenDocuments()
         {
@@ -809,7 +809,7 @@ namespace HebDocSearch.WordAddin
         void Watch()
         {
             int typing = TypingIdleMs();
-            if (typing < 1500 || MouseButtonDown()) return;
+            if (typing < 1500 || FocusGuard.MouseBusy()) return;
             DateTime now = DateTime.Now;
             foreach (var s in _docs)
             {
@@ -1176,6 +1176,7 @@ namespace HebDocSearch.WordAddin
         /// מחזיר true כשהכותרות מוכנות; אחרת – לקרוא שוב בעוד רגע (בינתיים Word מגיב).</summary>
         public bool EnsureHeadings(Word.Document doc, int budgetMs)
         {
+            if (FocusGuard.MouseBusy()) return false;                 // באמצע סימון בעכבר – אחר כך
             return FocusGuard.Run(() => EnsureHeadingsCore(doc, budgetMs));
         }
 
