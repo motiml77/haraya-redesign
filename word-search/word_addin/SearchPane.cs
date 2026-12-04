@@ -30,6 +30,8 @@ namespace HebDocSearch.WordAddin
         Tuple<DocText, bool, int> _pendingCount;
         string _outlineKey;                                  // הגרסה שרשימת הכותרות המוצגת נבנתה ממנה
         readonly Timer _headingsRetry = new Timer { Interval = 150 };   // השלמת קריאת הכותרות במנות
+        readonly Timer _cursorSync = new Timer { Interval = 250 };      // הכותרת שהסמן תחתיה – רגע אחרי שהסמן נעצר
+        bool _outlineDirty;                                  // הסמן זז בזמן שהרשימה לא הוצגה
         int _lastWidth, _initialWidth, _savedWidth;           // רוחב החלונית – נשמר רק אחרי גרירה של המשתמש
         readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
 
@@ -95,7 +97,62 @@ namespace HebDocSearch.WordAddin
             Reset();
             _timer.Tick += (s, e) => Tick();
             _timer.Start();
-            if (_addin.Preparer != null) _addin.Preparer.HeadingsChanged += OnHeadingsChanged;
+            if (_addin.Preparer != null)
+            {
+                _addin.Preparer.HeadingsChanged += OnHeadingsChanged;
+                _addin.Preparer.CursorMoved += OnCursorMoved;
+            }
+            _cursorSync.Tick += (s, e) => { _cursorSync.Stop(); SyncOutlineToCursor(); };
+        }
+
+        // ================================================================ הכותרת שהסמן תחתיה
+        /// <summary>הסמן זז במסמך: אם מוצגת רשימת הכותרות – אחרי רגע (כשהסמן נעצר) מסומנת בה הכותרת שהסמן
+        /// נמצא תחתיה, כמו בחלונית הניווט של Word. בזמן הקלדה לא קוראים כלום מהמסמך.</summary>
+        void OnCursorMoved(Word.Document doc)
+        {
+            if (IsDisposed || !ReferenceEquals(doc, _doc)) return;
+            if (!Visible || !OutlineWanted) { _outlineDirty = true; return; }
+            _cursorSync.Stop();
+            _cursorSync.Start();
+        }
+
+        void SyncOutlineToCursor()
+        {
+            _outlineDirty = false;
+            if (IsDisposed || !Visible || !OutlineWanted || _items.Count == 0 || !_items[0].Outline || _searched == null) return;
+            if (Typing.IdleMs < 200) { _cursorSync.Start(); return; }          // עוד מקלידים – אחר כך
+            DocText text = _searched;
+            int para = -1;
+            try
+            {
+                para = FocusGuard.Run(() =>
+                {
+                    Word.Selection sel = _window.Selection;
+                    if (sel == null || sel.StoryType != Word.WdStoryType.wdMainTextStory) return -1;
+                    int pos = sel.Start;
+                    string paraText = null;
+                    Word.Paragraphs ps = sel.Paragraphs;
+                    if (ps.Count > 0)
+                    {
+                        Word.Range r = ps[1].Range;
+                        if (r.End - r.Start < 4000) paraText = r.Text;               // פסקה ארוכה מאוד – רק לפי המיקום
+                    }
+                    return text.ParagraphAt(pos, paraText);
+                });
+            }
+            catch (Exception ex) { Log.Write("outline cursor: " + ex.Message); return; }
+            if (para < 0) return;
+            // הכותרת האחרונה שלפני הסמן (או הפסקה של הכותרת עצמה)
+            int lo = 0, hi = _items.Count - 1, found = -1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (_items[mid].Para <= para) { found = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if (found < 0 || found == _current) return;
+            _current = found;
+            _view.SetCurrent(found, _items.Count);
         }
 
         /// <summary>האימות ברקע גילה שהכותרות במסמך השתנו (למשל פסקה שהפכה לכותרת): אם מוצגות עכשיו תוצאות
@@ -208,6 +265,7 @@ namespace HebDocSearch.WordAddin
             _items = items;
             if (!same) _current = -1;
             _view.ShowOutline(items, same);
+            if (!same || _outlineDirty) _cursorSync.Start();          // מיד מסמנים איפה הסמן נמצא
         }
 
         // ================================================================ חיפוש
@@ -550,7 +608,12 @@ namespace HebDocSearch.WordAddin
         {
             if (disposing)
             {
-                if (_addin.Preparer != null) _addin.Preparer.HeadingsChanged -= OnHeadingsChanged;
+                if (_addin.Preparer != null)
+                {
+                    _addin.Preparer.HeadingsChanged -= OnHeadingsChanged;
+                    _addin.Preparer.CursorMoved -= OnCursorMoved;
+                }
+                _cursorSync.Dispose();
                 _headingsRetry.Stop();
                 _headingsRetry.Dispose();
                 _countOther.Stop();

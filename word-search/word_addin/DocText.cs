@@ -526,6 +526,30 @@ namespace HebDocSearch.WordAddin
             return best;
         }
 
+        /// <summary>הפסקה (בגוף המסמך) שבה נמצא המקום pos, בלי לחפש במסמך: לפי המיקום המשוער, ואם ידוע הטקסט
+        /// של הפסקה שבה הסמן (paraText) – הפסקה עם הטקסט הזה הקרובה ביותר למקום (מתקן סטייה של שדות ועריכות).</summary>
+        public int ParagraphAt(int pos, string paraText)
+        {
+            int n = MainCount;
+            if (n == 0) return -1;
+            int lo = 0, hi = n - 1, p = 0;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (EstimatedStart(mid) <= pos) { p = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if (paraText == null) return p;
+            string want = Norm(paraText);
+            if (want.Length == 0 || Norm(Texts[p]) == want) return p;
+            for (int d = 1; d <= 60; d++)                    // השכנות, מהקרובה החוצה
+            {
+                if (p - d >= 0 && Norm(Texts[p - d]) == want) return p - d;
+                if (p + d < n && Norm(Texts[p + d]) == want) return p + d;
+            }
+            return p;
+        }
+
         /// <summary>המיקום המשוער של תחילת פסקה במסמך (כולל ההפרש שנלמד).</summary>
         public int EstimatedStart(int para) => Math.Max(0, Starts[para] + DriftAt(para));
 

@@ -280,6 +280,9 @@ namespace HebDocSearch.WordAddin
 
         /// <summary>הסמן זז באחד החלונות (כל הקלדה מזיזה אותו). נרשם רק המקום שלו בגוף המסמך (כמה קריאות
         /// קצרות) – כדי שבחיפוש הבא ייבדקו רק הפסקאות שם, אם הוחל בהן סגנון כותרת.</summary>
+        /// <summary>הסמן זז בגוף המסמך (בלי שום קריאה נוספת ל-Word).</summary>
+        public event Action<Word.Document> CursorMoved;
+
         public void OnSelectionChange(Word.Selection sel)
         {
             if (unchecked(Environment.TickCount - _ignoreSelectionUntil) < 0) return;     // הבחירה שלנו
@@ -289,6 +292,8 @@ namespace HebDocSearch.WordAddin
                 if (sel == null || sel.StoryType != Word.WdStoryType.wdMainTextStory) return;
                 var s = Find(sel.Document);
                 if (s == null) return;
+                try { CursorMoved?.Invoke(s.Doc); }                  // רשימת הכותרות מסמנת את הכותרת שהסמן תחתיה
+                catch (Exception e) { Log.Error("cursor moved", e); }
                 s.KeysSeen = Typing.EditKeys;                       // הקשות שהגיעו למסמך הזה
                 int a = sel.Start, b = sel.End;
                 var list = s.Touched;
