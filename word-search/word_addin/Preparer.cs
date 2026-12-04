@@ -125,7 +125,6 @@ namespace HebDocSearch.WordAddin
         readonly List<DocState> _docs = new List<DocState>();
         readonly HashSet<string> _sent = new HashSet<string>();
         readonly List<Task> _saving = new List<Task>();      // שמירות לדיסק שעוד רצות (מחכים להן כש-Word נסגר)
-        static readonly TimeSpan VerifyEvery = TimeSpan.FromDays(1);   // מסמך שאי אפשר לבדוק מול הקובץ – בדיקה מלאה לכל היותר פעם ביום
         readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         readonly DateTime _started = DateTime.Now;
         bool _openDocsQueued;
@@ -599,20 +598,18 @@ namespace HebDocSearch.WordAddin
                         bool fileCheck = false;
                         if (cached != null)
                         {
-                            // לא "זהה לקובץ מהפעם הקודמת" (למשל: המסמך נשמר רק בחלון "לשמור שינויים?" של הסגירה):
-                            // קובץ docx שמור – בודקים את הרמות מול הקובץ, ברכיב העזר, בלי שום עבודה של Word.
-                            // מסמך אחר (doc, ענן) – בדיקה מלאה ב-Word רק אם לא נעשתה ביממה האחרונה.
-                            bool recent = cached.VerifiedAt > DateTime.UtcNow.Ticks - VerifyEvery.Ticks
-                                          && cached.VerifiedAt <= DateTime.UtcNow.Ticks;
+                            // מסמך שכבר נפתח: הכותרות שנשמרו בתוקף, ורק הפסקאות שהשתנו נבדקות. אין קריאה מלאה של
+                            // כל המסמך ב-Word – לא אחרי יום, ולא אחרי שבוע (זה מה שגרם ל"טעינה מחדש" בפתיחה).
+                            // קובץ docx שמור שהשתנה מאז (למשל נערך במחשב אחר) – הכותרות מושוות גם לקובץ עצמו,
+                            // ברכיב העזר, בלי עבודה של Word.
                             fileCheck = !trusted && saved && IsDocxFile(s.Path);
                             s.LastFullScan = cached.VerifiedAt > 0 ? new DateTime(cached.VerifiedAt, DateTimeKind.Utc).ToLocalTime() : default(DateTime);
-                            s.Unverified = !trusted && (fileCheck || !recent);
-                            s.NeedsVerify = !trusted && !fileCheck && !recent;
+                            s.Unverified = !trusted;
+                            s.NeedsVerify = false;
                             Log.Write(trusted
                                 ? $"cache: document unchanged since last time – {dt.Headings} headings ready without reading them"
-                                : $"cache: document changed since last time – {dt.Headings} headings kept, {dt.Changed.Length} changed paragraphs to check, "
-                                  + (fileCheck ? "checking the rest against the file (no Word work)"
-                                     : recent ? "full check was done in the last day" : "full check in the background"));
+                                : $"cache: document changed since last time – {dt.Headings} headings kept, {dt.Changed.Length} changed paragraphs to check"
+                                  + (fileCheck ? ", the rest compared with the file (no Word work)" : " (no full re-read)"));
                         }
                         Adopt(s, dt, previous);
                         string docx = null;
@@ -728,12 +725,10 @@ namespace HebDocSearch.WordAddin
             if (!Ok(reply) || !reply.ContainsKey("headings") || !(reply["headings"] is System.Collections.IList list)
                 || cur == null || cur.TextHash != textHash || !cur.HasLevels)
             {
-                // אין קובץ לקרוא ממנו, או שהמסמך כבר נערך בינתיים – בדיקה רגילה ב-Word ברקע
+                // אין קובץ לקרוא ממנו, או שהמסמך כבר נערך בינתיים – נשארים עם הכותרות שנשמרו (בלי קריאה מלאה)
                 s.FileCheck = false;
                 s.FileReply = null;
-                s.NeedsVerify = true;
-                Log.Write("check against the file: not possible – checking in Word in the background");
-                Wake(s, 500);
+                Log.Write("check against the file: not possible – keeping the saved headings");
                 return;
             }
             var headings = new List<object[]>(list.Count);
@@ -773,18 +768,19 @@ namespace HebDocSearch.WordAddin
                 s.HeadingProgress = 1;
                 if (differ > 0) s.Text = cur.WithLevels(file);
             }
-            else if (differ > 0 || have != listed)
+            else if (differ > 0)
             {
-                s.NeedsVerify = true;
-                Log.Write($"check against the file: {differ} headings differ, {have} known and {listed} in the file ({unmatched} not matched) in {ms}ms – checking in Word in the background");
-                Wake(s, 500);
-                return;
+                // הקובץ שמור והוא המסמך: כותרת שנמצאה בקובץ ברמה אחרת – מתקנים לפי הקובץ (בלי קריאה מלאה ב-Word)
+                var merged = (int[])cur.Levels.Clone();
+                for (int i = 0; i < cur.MainCount && i < file.Length; i++)
+                    if (file[i] > 0) merged[i] = file[i];
+                s.Text = cur.WithLevels(merged);
             }
             s.NeedsVerify = false;
             s.Unverified = false;
             s.LastFullScan = DateTime.Now;
             Log.Write($"check against the file: {s.Text.Headings} headings " + (differ > 0 ? $"({differ} corrected from the file)" : "confirmed")
-                      + $" in {ms}ms – no Word work needed");
+                      + $" ({have} known, {listed} in the file, {unmatched} not matched) in {ms}ms – no Word work needed");
             SaveCache(s);
             if (differ > 0)
             {
