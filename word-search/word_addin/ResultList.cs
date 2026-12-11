@@ -86,11 +86,18 @@ namespace HebDocSearch.WordAddin
             TabStop = true;
         }
 
+        /// <summary>התוצאות והכותרות ברשימה – קטנות ב-20% משאר החלונית, כדי שיוצגו יותר בבת אחת.</summary>
+        public const float ListScale = 0.8f;
+        Metrics _ui;                                   // מידות החלונית: ההודעות ופס הגלילה
+
         public void ApplyTheme(Theme t, Metrics m)
         {
             _t = t;
-            _m = m;
-            _captionH = Draw.Height(m.Caption);
+            _ui = m;
+            var old = _m;
+            _m = m.Scaled(ListScale);
+            old?.Dispose();
+            _captionH = Draw.Height(_m.Caption);
             foreach (var it in _items) it.LayoutWidth = -1;
             Relayout();
         }
@@ -168,7 +175,7 @@ namespace HebDocSearch.WordAddin
         }
 
         // ================================================================ מידות
-        int Gutter => _m.S(14);                        // פס הגלילה משמאל
+        int Gutter => _ui.S(14);                        // פס הגלילה משמאל
         int PadX => _m.S(12);
         int PadTop => _m.S(9);
         int PadBottom => _m.S(10);
@@ -540,35 +547,35 @@ namespace HebDocSearch.WordAddin
 
         void PaintMessage(Graphics g)
         {
-            int w = ClientSize.Width - 2 * _m.S(24);
-            if (w < _m.S(60)) return;
-            int y = _m.S(28);
+            int w = ClientSize.Width - 2 * _ui.S(24);
+            if (w < _ui.S(60)) return;
+            int y = _ui.S(28);
             int cx = ClientSize.Width / 2;
             if (_msgImage != null)
             {
-                int s = _m.S(48);
+                int s = _ui.S(48);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.DrawImage(_msgImage, new Rectangle(cx - s / 2, y, s, s));
-                y += s + _m.S(14);
+                y += s + _ui.S(14);
             }
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak | TextFormatFlags.HorizontalCenter | TextFormatFlags.RightToLeft;
             if (_msgTitle.Length > 0)
             {
-                var size = TextRenderer.MeasureText(g, _msgTitle, _m.Hero, new Size(w, int.MaxValue), flags);
-                TextRenderer.DrawText(g, _msgTitle, _m.Hero, new Rectangle(_m.S(24), y, w, size.Height), _msgWarn ? _t.Warn : _t.Text, flags);
-                y += size.Height + _m.S(8);
+                var size = TextRenderer.MeasureText(g, _msgTitle, _ui.Hero, new Size(w, int.MaxValue), flags);
+                TextRenderer.DrawText(g, _msgTitle, _ui.Hero, new Rectangle(_ui.S(24), y, w, size.Height), _msgWarn ? _t.Warn : _t.Text, flags);
+                y += size.Height + _ui.S(8);
             }
             foreach (string line in _msgLines)
             {
-                if (string.IsNullOrEmpty(line)) { y += _m.S(8); continue; }
-                var size = TextRenderer.MeasureText(g, line, _m.Body, new Size(w, int.MaxValue), flags);
-                TextRenderer.DrawText(g, line, _m.Body, new Rectangle(_m.S(24), y, w, size.Height), _t.TextDim, flags);
-                y += size.Height + _m.S(4);
+                if (string.IsNullOrEmpty(line)) { y += _ui.S(8); continue; }
+                var size = TextRenderer.MeasureText(g, line, _ui.Body, new Size(w, int.MaxValue), flags);
+                TextRenderer.DrawText(g, line, _ui.Body, new Rectangle(_ui.S(24), y, w, size.Height), _t.TextDim, flags);
+                y += size.Height + _ui.S(4);
             }
         }
 
         // ================================================================ פס גלילה דק (כמו ב-Word)
-        Rectangle TrackRect => new Rectangle(_m.S(3), _m.S(2), _m.S(8), ClientSize.Height - _m.S(4));
+        Rectangle TrackRect => new Rectangle(_ui.S(3), _ui.S(2), _ui.S(8), ClientSize.Height - _ui.S(4));
 
         Rectangle ThumbRect
         {
@@ -577,10 +584,10 @@ namespace HebDocSearch.WordAddin
                 var tr = TrackRect;
                 int h = ClientSize.Height;
                 if (_contentH <= h) return Rectangle.Empty;
-                int th = Math.Max(_m.S(28), (int)((long)tr.Height * h / _contentH));
+                int th = Math.Max(_ui.S(28), (int)((long)tr.Height * h / _contentH));
                 int max = _contentH - h;
                 int ty = tr.Y + (int)((long)(tr.Height - th) * _scroll / Math.Max(1, max));
-                return new Rectangle(tr.X + _m.S(1), ty, tr.Width - _m.S(2), th);
+                return new Rectangle(tr.X + _ui.S(1), ty, tr.Width - _ui.S(2), th);
             }
         }
 
@@ -754,7 +761,7 @@ namespace HebDocSearch.WordAddin
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { _format.Dispose(); _lineFormat.Dispose(); _tip.Dispose(); }
+            if (disposing) { _format.Dispose(); _lineFormat.Dispose(); _tip.Dispose(); _m?.Dispose(); }
             base.Dispose(disposing);
         }
     }

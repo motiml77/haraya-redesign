@@ -143,9 +143,11 @@ namespace HebDocSearch.WordAddin
         /// <summary>קנה מידה מאולץ (לתצוגה מקדימה בבנייה); 0 = לפי המסך.</summary>
         public static float Override { get; set; }
 
-        public Metrics(float scale)
+        public Metrics(float scale) : this(Override > 0 ? Override : Math.Max(1f, scale), true) { }
+
+        Metrics(float exactScale, bool exact)
         {
-            Scale = Override > 0 ? Override : Math.Max(1f, scale);
+            Scale = exactScale;
             Caption = F(12);
             CaptionBold = F(12, FontStyle.Bold);
             Body = F(13);
@@ -156,6 +158,9 @@ namespace HebDocSearch.WordAddin
             ResultBold = F(13, FontStyle.Bold);
             Hero = F(16, FontStyle.Bold);
         }
+
+        /// <summary>אותן מידות, מוקטנות פי factor (למשל 0.8 – רשימת התוצאות והכותרות, כדי שייכנסו יותר).</summary>
+        public Metrics Scaled(float factor) => new Metrics(Scale * factor, true);
 
         Font F(float px, FontStyle style = FontStyle.Regular)
         {
