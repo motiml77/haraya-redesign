@@ -456,7 +456,7 @@ namespace HebDocSearch.WordAddin
                     var tips = new List<string>();
                     if (_view.Forms < 2) tips.Add("אפשר להרחיב: מילים ← כל ההטיות.");
                     if (_view.Spelling == 0) tips.Add("או: מילים ← כתיב מלא וחסר.");
-                    if (_view.Distance == 0 && _view.Query.Contains(" ")) tips.Add("או: מרחק ← באותה פסקה.");
+                    if (_view.Distance == 0 && _view.Query.Contains(" ") && !headings) tips.Add("או: מרחק ← באותה פסקה.");
                     if (headings) tips.Add($"החיפוש היה בכותרות בלבד ({Words.Headings(docHeadings)}).");
                     _view.ShowMessage(Words.Results(0), "לא נמצאו תוצאות", tips.ToArray(), false);
                 }

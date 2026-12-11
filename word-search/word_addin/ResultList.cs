@@ -31,6 +31,7 @@ namespace HebDocSearch.WordAddin
         public int Covered, Terms;
         public bool HeadingHit;                       // חיפוש בכותרות בלבד: התוצאה היא הכותרת עצמה
         public bool Outline;                          // שורה ברשימת הכותרות של המסמך (מוזחת לפי הרמה)
+        public bool Truncated;                        // כותרת ברשימה שנחתכה בשלוש נקודות
         internal bool SiblingAbove;                   // ברשימת הכותרות: יש מעליה כותרת מאותה רמה, תחת אותו הורה
         public string NoPathText = "";                // מה לכתוב כשאין כותרת מעל
         public List<int[]> Ranges = new List<int[]>();
@@ -56,6 +57,14 @@ namespace HebDocSearch.WordAddin
             Alignment = StringAlignment.Near,          // בכיוון מימין לשמאל: מיושר לימין
             Trimming = StringTrimming.None,
         };
+        // רשימת הכותרות: תמיד שורה אחת; כותרת ארוכה מרוחב החלונית נחתכת בשלוש נקודות (והמלאה – בחלונית רמז)
+        readonly StringFormat _lineFormat = new StringFormat(StringFormatFlags.DirectionRightToLeft | StringFormatFlags.NoWrap)
+        {
+            Alignment = StringAlignment.Near,
+            Trimming = StringTrimming.EllipsisCharacter,
+        };
+        readonly ToolTip _tip = new ToolTip { InitialDelay = 600, ReshowDelay = 200, AutoPopDelay = 15000 };
+        int _tipIndex = -1;
 
         // הודעה כשאין תוצאות (מסך פתיחה / אין תוצאות / שגיאה)
         Bitmap _msgImage;
@@ -97,6 +106,7 @@ namespace HebDocSearch.WordAddin
             MarkSiblings(_items);
             _sel = keepPlace && sel < _items.Count ? sel : -1;       // רענון של אותה רשימה – נשארים במקום
             _hover = -1;
+            UpdateTip(-1);
             _scroll = keepPlace ? scroll : 0;
             Relayout();
         }
@@ -220,7 +230,7 @@ namespace HebDocSearch.WordAddin
         void Estimate(ResultItem it, int width, float charW, float lineH)
         {
             it.Text = BuildText(it, null);
-            int lines = Math.Max(1, (int)Math.Ceiling(it.Text.Length * charW * 1.08 / Math.Max(1, ItemWidth(it, width))));
+            int lines = it.Outline ? 1 : Math.Max(1, (int)Math.Ceiling(it.Text.Length * charW * 1.08 / Math.Max(1, ItemWidth(it, width))));
             it.TextHeight = (int)Math.Ceiling(lines * lineH);
             it.Marks = new List<RectangleF>();
             it.LayoutWidth = width;
@@ -312,6 +322,17 @@ namespace HebDocSearch.WordAddin
             var font = TextFont(it);
             int full = width;
             width = ItemWidth(it, width);
+            if (it.Outline)
+            {
+                // שורה אחת בלבד; זוכרים אם הכותרת נחתכה – כדי להראות אותה במלואה ברמז
+                var one = g.MeasureString(it.Text.Length == 0 ? " " : it.Text, font, int.MaxValue, _lineFormat);
+                it.TextHeight = (int)Math.Ceiling(Math.Max(one.Height, font.GetHeight(g)));
+                it.Truncated = one.Width > width;
+                it.Marks = new List<RectangleF>();
+                it.LayoutWidth = full;
+                it.Height = ItemHeight(it);
+                return;
+            }
             var size = g.MeasureString(it.Text.Length == 0 ? " " : it.Text, font, width, _format);
             it.TextHeight = (int)Math.Ceiling(size.Height);
 
@@ -398,7 +419,7 @@ namespace HebDocSearch.WordAddin
                 var hint = g.TextRenderingHint;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 using (var b = new SolidBrush(it.Level <= 2 ? _t.Text : _t.TextDim))
-                    g.DrawString(it.Text, TextFont(it), b, area, _format);
+                    g.DrawString(it.Text, TextFont(it), b, area, _lineFormat);
                 g.TextRenderingHint = hint;
                 return;
             }
@@ -640,6 +661,7 @@ namespace HebDocSearch.WordAddin
                 _hover = i;
                 Invalidate();
             }
+            UpdateTip(i);
             Cursor = i >= 0 ? Cursors.Hand : Cursors.Default;
         }
 
@@ -654,9 +676,19 @@ namespace HebDocSearch.WordAddin
             }
         }
 
+        /// <summary>כותרת שנחתכה בשלוש נקודות – הטקסט המלא בחלונית רמז כשהעכבר עליה.</summary>
+        void UpdateTip(int i)
+        {
+            int want = i >= 0 && i < _items.Count && _items[i].Outline && _items[i].Truncated && !_items[i].Estimated ? i : -1;
+            if (want == _tipIndex) return;
+            _tipIndex = want;
+            _tip.SetToolTip(this, want >= 0 ? _items[want].Text : null);
+        }
+
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            UpdateTip(-1);
             _hover = -1;
             _thumbHover = false;
             Invalidate();
@@ -722,7 +754,7 @@ namespace HebDocSearch.WordAddin
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _format.Dispose();
+            if (disposing) { _format.Dispose(); _lineFormat.Dispose(); _tip.Dispose(); }
             base.Dispose(disposing);
         }
     }

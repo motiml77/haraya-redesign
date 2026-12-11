@@ -83,7 +83,7 @@ namespace HebDocSearch.WordAddin
             _dist.Click += (s, e) => ShowDistanceMenu();
             _next.Click += (s, e) => NavigateRequested?.Invoke(1);
             _prev.Click += (s, e) => NavigateRequested?.Invoke(-1);
-            _tabs.SelectedChanged += () => ModeChanged?.Invoke();
+            _tabs.SelectedChanged += () => { RefreshChips(); ModeChanged?.Invoke(); };
             List.ItemActivated += i => ResultActivated?.Invoke(i);
             List.ItemContextMenu += ShowResultMenu;
             _searchingDelay.Tick += (s, e) =>
@@ -368,8 +368,10 @@ namespace HebDocSearch.WordAddin
             if (Spelling > 0) words += " · " + SpellShort[Spelling];
             _words.Value = words;
             _words.On = Forms != 1 || Spelling != 0;
-            string dist = Distance == 0 ? "צמודות" : Distance == 1 ? "עד " + NearText(Near) : "באותה פסקה";
-            if (!Ordered) dist += ", בכל סדר";
+            // בלשונית "כותרות" ברירת המחדל מחפשת את המילים בכל הכותרת (ביטוי מדויק – במירכאות)
+            string dist = Distance == 0 ? (HeadingsOnly ? "בכל הכותרת" : "צמודות") : Distance == 1 ? "עד " + NearText(Near)
+                        : HeadingsOnly ? "בכל הכותרת" : "באותה פסקה";
+            if (!Ordered && !(HeadingsOnly && Distance != 1)) dist += ", בכל סדר";
             _dist.Value = dist;
             _dist.On = Distance != 0 || !Ordered;
             UpdateDistanceDim();
@@ -472,7 +474,7 @@ namespace HebDocSearch.WordAddin
         /// <summary>"מרחק": צמודות / עד [− N +] מילים ביניהן / באותה פסקה, וסדר המילים. כל שינוי חל מיד.</summary>
         void ShowDistanceMenu()
         {
-            var panel = new DistancePanel(_t, _m, Distance, Near, Ordered);
+            var panel = new DistancePanel(_t, _m, Distance, Near, Ordered, HeadingsOnly);
             var host = new ToolStripControlHost(panel) { Margin = Padding.Empty, Padding = Padding.Empty, AutoSize = false, Size = panel.Size };
             var drop = new ToolStripDropDown
             {

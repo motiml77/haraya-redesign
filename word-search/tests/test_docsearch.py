@@ -96,6 +96,20 @@ class DocSearchTest(unittest.TestCase):
         self.assertEqual("".join(t for t, _ in r["hits"][1]["snippet"]), "מהלכות יום טוב")   # בלי כותרות שכנות
         self.assertEqual(self.search("רשות", headings_only=True)["total"], 0)
 
+    def test_headings_words_anywhere_in_the_heading(self):
+        """בכותרות: המילים בכל מקום בכותרת ובכל סדר; ביטוי מדויק – במירכאות. בטקסט – כרגיל (צמודות)."""
+        paras = [{"t": "סוד הקטורת", "h": 1}, {"t": "משכן לעומת מקדש", "h": 2}, {"t": "המקדש והמשכן", "h": 2},
+                 {"t": "משכן מקדש", "h": 2}, {"t": "משכן לעומת מקדש בגוף", "h": 0}]
+
+        def paras_of(q, headings=True, **opts):
+            r = self.svc.search({"doc": "hd", "paras": paras, "query": q, "headings_only": headings, "options": opts})
+            return sorted(h["para"] for h in r["hits"])
+        self.assertEqual(paras_of("קטורת"), [0])
+        self.assertEqual(paras_of("משכן מקדש"), [1, 2, 3])
+        self.assertEqual(paras_of('"משכן מקדש"'), [3])
+        self.assertEqual(paras_of("משכן מקדש", distance="near", near=1), [1, 3])
+        self.assertEqual(paras_of("משכן מקדש", headings=False), [3])
+
     def test_quoted_phrase_and_cache(self):
         r = self.search('"איסור ייחוד"')
         self.assertTrue(r["phrase"])

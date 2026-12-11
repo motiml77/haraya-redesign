@@ -864,8 +864,13 @@ class DocSearchService:
                     "elapsed": 0.0, "message": "", "headings": headings}
         o = req.get("options") or {}
         n_terms = sum(1 for t in parse_query(query) if not t.negate)
+        distance, ordered = o.get("distance", "adjacent"), o.get("ordered", True)
+        if only_headings and distance == "adjacent":
+            # בכותרות (טקסט קצר) ברירת המחדל היא "בכל הכותרת": 'משכן מקדש' מוצא גם 'משכן לעומת מקדש'
+            # ו'מקדש ומשכן'. ביטוי מדויק – במירכאות ("משכן מקדש"), כמו בכל חיפוש.
+            distance, ordered = "paragraph", False
         opts = options_from_choices(o.get("forms", "prefixes"), o.get("spelling", "none"),
-                                    o.get("distance", "adjacent"), o.get("near", 3), o.get("ordered", True),
+                                    distance, o.get("near", 3), ordered,
                                     int(o.get("required", 0) or 0), n_terms)
         if idx.fid is None:                      # אין טקסט (למשל: אין כותרות במסמך)
             return {"ok": True, "total": 0, "shown": 0, "hits": [], "forms": [], "phrase": False,

@@ -457,8 +457,11 @@ namespace HebDocSearch.WordAddin
         int _hoverRow = -1, _hoverBtn;
         int _rowH, _headH, _w;
 
-        public DistancePanel(Theme t, Metrics m, int distance, int near, bool ordered)
+        readonly bool _headings;                   // לשונית "כותרות": "צמודות" מחפש בכל הכותרת
+
+        public DistancePanel(Theme t, Metrics m, int distance, int near, bool ordered, bool headings = false)
         {
+            _headings = headings;
             _t = t;
             _m = m;
             Distance = distance;
@@ -496,7 +499,7 @@ namespace HebDocSearch.WordAddin
                 if (i == _hoverRow) Draw.Fill(g, r, _m.S(3), _t.MenuSel);
                 bool on = i < 3 ? Distance == i : (i == 3) == Ordered;
                 Radio(g, new Rectangle(RadioX, r.Y + (r.Height - _m.S(16)) / 2, _m.S(16), _m.S(16)), on);
-                string label = i == 0 ? "צמודות" : i == 2 ? "באותה פסקה" : i == 3 ? "לפי הסדר שהוקלד" : i == 4 ? "בכל סדר" : null;
+                string label = i == 0 ? (_headings ? "בכל הכותרת" : "צמודות") : i == 2 ? "באותה פסקה" : i == 3 ? "לפי הסדר שהוקלד" : i == 4 ? "בכל סדר" : null;
                 if (label != null)
                 {
                     Draw.Text(g, label, _m.Body, new Rectangle(r.Left + _m.S(6), r.Y, textRight - r.Left - _m.S(6), r.Height), _t.MenuText);
