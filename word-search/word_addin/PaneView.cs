@@ -342,9 +342,9 @@ namespace HebDocSearch.WordAddin
         }
 
         /// <summary>התוצאה הנוכחית: מסומנת ברשימה, ו"3 מתוך 16" בשורת המספר.</summary>
-        public void SetCurrent(int index, int total)
+        public void SetCurrent(int index, int total, ResultList.Reveal reveal = ResultList.Reveal.Nearest)
         {
-            List.Select(index);
+            List.Select(index, reveal);
             if (List.Count > 0 && index >= 0)
                 SetCount(_countMain, $"{index + 1:N0} מתוך {List.Count:N0}", false);
         }

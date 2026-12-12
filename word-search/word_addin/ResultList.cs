@@ -142,7 +142,12 @@ namespace HebDocSearch.WordAddin
             Invalidate();
         }
 
-        public void Select(int index, bool ensureVisible = true)
+        /// <summary>איך להביא את השורה הנבחרת למסך: מינימלית (לחיצה / חיצים), לאמצע אם היא מחוץ למסך, או תמיד לאמצע.</summary>
+        public enum Reveal { Nearest, CenterIfHidden, Center }
+
+        public void Select(int index, bool ensureVisible = true) => Select(index, ensureVisible ? Reveal.Nearest : (Reveal?)null);
+
+        public void Select(int index, Reveal? reveal)
         {
             if (_items.Count == 0) { _sel = -1; Invalidate(); return; }
             index = Math.Max(0, Math.Min(_items.Count - 1, index));
@@ -151,7 +156,18 @@ namespace HebDocSearch.WordAddin
                 _sel = index;
                 Invalidate();
             }
-            if (ensureVisible) EnsureVisible(index);
+            if (reveal == Reveal.Nearest) EnsureVisible(index);
+            else if (reveal != null) CenterOn(index, reveal == Reveal.CenterIfHidden);
+        }
+
+        /// <summary>השורה באמצע הרשימה (ככל שאפשר – בתחילת הרשימה ובסופה אין לאן לגלול).</summary>
+        void CenterOn(int index, bool onlyIfHidden)
+        {
+            if (index < 0 || index >= _items.Count || _m == null) return;
+            var it = _items[index];
+            int h = ClientSize.Height;
+            if (onlyIfHidden && it.Top >= _scroll && it.Top + it.Height <= _scroll + h) return;
+            SetScroll(it.Top + it.Height / 2 - h / 2);
         }
 
         void EnsureVisible(int index)

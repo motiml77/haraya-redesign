@@ -152,8 +152,10 @@ namespace HebDocSearch.WordAddin
                 else hi = mid - 1;
             }
             if (found < 0 || found == _current) return;
+            // כשהרשימה נפתחת – הכותרת שבה הסמן נמצא באמצע הרשימה; אחר כך, כשהסמן זז – לאמצע רק אם היא מחוץ למסך
+            var reveal = _current < 0 ? ResultList.Reveal.Center : ResultList.Reveal.CenterIfHidden;
             _current = found;
-            _view.SetCurrent(found, _items.Count);
+            _view.SetCurrent(found, _items.Count, reveal);
         }
 
         /// <summary>האימות ברקע גילה שהכותרות במסמך השתנו (למשל פסקה שהפכה לכותרת): אם מוצגות עכשיו תוצאות
