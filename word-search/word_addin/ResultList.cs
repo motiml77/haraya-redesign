@@ -89,6 +89,10 @@ namespace HebDocSearch.WordAddin
         /// <summary>התוצאות והכותרות ברשימה – קטנות ב-20% משאר החלונית, כדי שיוצגו יותר בבת אחת.</summary>
         public const float ListScale = 0.8f;
         Metrics _ui;                                   // מידות החלונית: ההודעות ופס הגלילה
+        const float NumScale = 0.85f;                  // מספר התוצאה (העיגול) – עוד קצת קטן מהכיתוב שלידו
+        Font _numFont;
+        int _numH;
+        int NumH => _numH + _m.S(3);
 
         public void ApplyTheme(Theme t, Metrics m)
         {
@@ -98,6 +102,9 @@ namespace HebDocSearch.WordAddin
             _m = m.Scaled(ListScale);
             old?.Dispose();
             _captionH = Draw.Height(_m.Caption);
+            _numFont?.Dispose();
+            _numFont = new Font(Metrics.Family, 12 * _m.Scale * NumScale, FontStyle.Bold, GraphicsUnit.Pixel);
+            _numH = Draw.Height(_numFont);
             foreach (var it in _items) it.LayoutWidth = -1;
             Relayout();
         }
@@ -450,10 +457,10 @@ namespace HebDocSearch.WordAddin
             // ----- שורת הכותרת: מספר, שרשרת הכותרות, תגית -----
             int top = y + PadTop;
             string num = it.Number.ToString("N0");
-            int badgeW = Math.Max(BadgeH, Draw.Width(num, _m.CaptionBold, false) + _m.S(10));
-            var badge = new Rectangle(TextRight - badgeW, top + (HeaderH - BadgeH) / 2, badgeW, BadgeH);
-            Draw.Fill(g, badge, BadgeH / 2f, selected ? _t.Accent : _t.BadgeBg);
-            Draw.Text(g, num, _m.CaptionBold, badge, selected ? _t.OnAccent : _t.BadgeText, 'c', false);
+            int badgeW = Math.Max(NumH, Draw.Width(num, _numFont, false) + _m.S(8));
+            var badge = new Rectangle(TextRight - badgeW, top + (HeaderH - NumH) / 2, badgeW, NumH);
+            Draw.Fill(g, badge, NumH / 2f, selected ? _t.Accent : _t.BadgeBg);
+            Draw.Text(g, num, _numFont, badge, selected ? _t.OnAccent : _t.BadgeText, 'c', false);
 
             int limit = TextLeft;
             string tag = null;
@@ -777,7 +784,7 @@ namespace HebDocSearch.WordAddin
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { _format.Dispose(); _lineFormat.Dispose(); _tip.Dispose(); _m?.Dispose(); }
+            if (disposing) { _format.Dispose(); _lineFormat.Dispose(); _tip.Dispose(); _m?.Dispose(); _numFont?.Dispose(); }
             base.Dispose(disposing);
         }
     }

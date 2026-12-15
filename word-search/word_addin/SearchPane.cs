@@ -121,7 +121,8 @@ namespace HebDocSearch.WordAddin
             _outlineDirty = false;
             if (IsDisposed || !Visible || !OutlineWanted || _items.Count == 0 || !_items[0].Outline || _searched == null) return;
             // עוד מקלידים, או באמצע סימון / גרירה בעכבר – אחר כך (קריאה מהמסמך באמצע סימון מפריעה לו)
-            if (Typing.IdleMs < 200 || FocusGuard.MouseBusy(400)) { _cursorSync.Start(); return; }
+            // וגם כשהמיקוד בחלק אחר של Word (חיפוש בחלונית הניווט) – כדי לא לאפס את החיפוש של Word
+            if (Typing.IdleMs < 200 || FocusGuard.MouseBusy(400) || FocusGuard.InWordUi) { _cursorSync.Start(); return; }
             DocText text = _searched;
             int para = -1;
             try

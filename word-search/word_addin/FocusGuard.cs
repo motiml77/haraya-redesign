@@ -51,6 +51,37 @@ namespace HebDocSearch.WordAddin
             return unchecked(Environment.TickCount - _mouseUpAt) < ms;
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+
+        static IntPtr _classWnd;
+        static string _className = "";
+
+        static string ClassOf(IntPtr h)
+        {
+            if (h == _classWnd) return _className;
+            var sb = new System.Text.StringBuilder(64);
+            try { GetClassName(h, sb, sb.Capacity); } catch { }
+            _classWnd = h;
+            return _className = sb.ToString();
+        }
+
+        /// <summary>המיקוד בחלק אחר של Word – לא בטקסט של המסמך ולא בחלונית שלנו: שדה החיפוש של חלונית הניווט,
+        /// רצועת הכלים, תיבת דו-שיח. בזמן הזה התוסף לא נוגע במסמך בכלל: קריאה מהמודל של Word מזיזה את המיקוד
+        /// למסמך, והחיפוש ש-Word עצמו מציג בחלונית הניווט מתאפס. (חלון הטקסט של המסמך: המחלקה ‎_WwG‎.)</summary>
+        public static bool InWordUi
+        {
+            get
+            {
+                IntPtr f = GetFocus();
+                if (f == IntPtr.Zero || Control.FromChildHandle(f) != null) return false;
+                return !ClassOf(f).StartsWith("_Ww", StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>המחלקה של החלון שבו המיקוד (ליומן).</summary>
+        public static string FocusClass { get { IntPtr f = GetFocus(); return f == IntPtr.Zero ? "" : ClassOf(f); } }
+
         /// <summary>האם המיקוד כרגע באחד הפקדים של התוסף (שדה החיפוש, הרשימה…).</summary>
         public static bool InAddIn
         {

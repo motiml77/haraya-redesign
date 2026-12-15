@@ -53,7 +53,9 @@ namespace HebDocSearch.WordAddin
             {
                 _lastKey = Environment.TickCount;
                 bool down = ((long)lParam & 0x80000000L) == 0;
-                if (down && CanEdit((int)wParam) && !FocusGuard.InAddIn) unchecked { _editKeys++; }
+                // רק הקשות בטקסט של המסמך: לא בחלונית שלנו, ולא בחלק אחר של Word (שדה החיפוש של חלונית הניווט,
+                // תיבת דו-שיח) – הקלדה שם אינה עריכה, ואסור שתגרום לקריאה מחדש של המסמך
+                if (down && CanEdit((int)wParam) && !FocusGuard.InAddIn && !FocusGuard.InWordUi) unchecked { _editKeys++; }
             }
             return CallNextHookEx(_hook, code, wParam, lParam);
         }

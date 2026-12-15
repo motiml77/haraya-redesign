@@ -282,6 +282,7 @@ namespace HebDocSearch.WordAddin
         /// קצרות) – כדי שבחיפוש הבא ייבדקו רק הפסקאות שם, אם הוחל בהן סגנון כותרת.</summary>
         /// <summary>הסמן זז בגוף המסמך (בלי שום קריאה נוספת ל-Word).</summary>
         public event Action<Word.Document> CursorMoved;
+        bool _pausedForWordUi;
 
         public void OnSelectionChange(Word.Selection sel)
         {
@@ -294,6 +295,8 @@ namespace HebDocSearch.WordAddin
                 if (s == null) return;
                 try { CursorMoved?.Invoke(s.Doc); }                  // רשימת הכותרות מסמנת את הכותרת שהסמן תחתיה
                 catch (Exception e) { Log.Error("cursor moved", e); }
+                // הסמן זז כי Word קפץ לתוצאה של החיפוש שלו (המיקוד בחלונית הניווט) – זו לא עריכה ולא מקום לבדוק
+                if (FocusGuard.InWordUi) return;
                 s.KeysSeen = Typing.EditKeys;                       // הקשות שהגיעו למסמך הזה
                 int a = sel.Start, b = sel.End;
                 var list = s.Touched;
@@ -477,6 +480,16 @@ namespace HebDocSearch.WordAddin
                     _openDocsQueued = true;
                     QueueOpenDocuments();
                 }
+
+                // המשתמש בחלק אחר של Word (למשל מחפש בחלונית הניווט): לא נוגעים במסמך עד שהוא חוזר לטקסט
+                // או לחלונית שלנו – אחרת החיפוש של Word מתאפס
+                bool wordUi = FocusGuard.InWordUi;
+                if (wordUi != _pausedForWordUi)
+                {
+                    _pausedForWordUi = wordUi;
+                    Log.Write(wordUi ? $"paused: focus is in another part of Word ({FocusGuard.FocusClass})" : "resumed: focus is back");
+                }
+                if (wordUi) { _timer.Interval = WatchMs; return; }
 
                 // קודם מה שחסר (טקסט, ואז כותרות), ורק אחר כך אימות
                 DocState next = null;
@@ -1176,7 +1189,7 @@ namespace HebDocSearch.WordAddin
         /// מחזיר true כשהכותרות מוכנות; אחרת – לקרוא שוב בעוד רגע (בינתיים Word מגיב).</summary>
         public bool EnsureHeadings(Word.Document doc, int budgetMs)
         {
-            if (FocusGuard.MouseBusy()) return false;                 // באמצע סימון בעכבר – אחר כך
+            if (FocusGuard.MouseBusy() || FocusGuard.InWordUi) return false;                 // באמצע סימון בעכבר – אחר כך
             return FocusGuard.Run(() => EnsureHeadingsCore(doc, budgetMs));
         }
 
