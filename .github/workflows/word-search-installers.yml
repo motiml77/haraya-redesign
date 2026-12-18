@@ -177,7 +177,9 @@ jobs:
     # בנייה לבדיקה (כל דחיפה לענף שאינו main, בלי [release]): ההתקנה לחלונות מתפרסמת בקישור קבוע
     # שעובד בלי התחברות ל-GitHub, נפרד לגמרי מהגרסה הרשמית (word-search-latest לא משתנה):
     #   https://github.com/<owner>/<repo>/releases/download/word-search-test/HebDocSearch-Setup-test.exe
-    if: startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && !contains(github.event.head_commit.message, '[release]')
+    # ההתקנה לבדיקה היא לחלונות בלבד, ולכן היא מתפרסמת גם כשבנייה למערכת אחרת נכשלה או בוטלה (למשל כשאין
+    # ל-GitHub מכונת מק פנויה): מספיק שההתקנה לחלונות נבנתה – אם לא, הורדת הקובץ כאן נכשלת.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && !contains(github.event.head_commit.message, '[release]') }}
     needs: build
     runs-on: ubuntu-latest
     steps:
