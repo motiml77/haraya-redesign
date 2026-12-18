@@ -90,6 +90,30 @@ namespace HebDocSearch.WordAddin
             public string PersistedKey;         // הגרסה האחרונה שרכיב העזר שמר בדיסק
             public DateTime LastRead;
             public long LastReadMs;
+            public TextRead Read;               // קריאה שקטה של הטקסט שעוד לא הסתיימה (במנות קצרות)
+            public bool Urgent;                 // המשתמש מחכה לקריאה הזו (חיפוש מהחלונית) – לא מחכים להפסקה בהקלדה
+            public int QuietFailures;           // הקריאה השקטה נכשלה שוב ושוב במסמך הזה – חוזרים לקריאה אחת
+        }
+
+        /// <summary>קריאה של טקסט המסמך במנות קצרות – כדי ש-Word לא ייעצר אף פעם ליותר מכמה אלפיות שנייה.</summary>
+        internal sealed class TextRead
+        {
+            public int Keys, End0;              // מונה ההקשות ואורך המסמך כשהתחלנו – אם השתנו, מתחילים מחדש
+            public bool Saved0;
+            public int Phase;                   // 0 גוף המסמך, 1 הערות שוליים, 2 הערות סיום, 3–4 מקומות ההפניות, 5 סוף
+            public int Pos, StoryEnd;
+            public int Chunk = 20000;           // כמה תווים בקריאה אחת (מתכוונן לפי הזמן שהיא לוקחת)
+            public readonly System.Text.StringBuilder Main = new System.Text.StringBuilder(),
+                                                      Foot = new System.Text.StringBuilder(),
+                                                      End = new System.Text.StringBuilder();
+            public string Raw;
+            public DocNotes Notes;
+            public System.Collections.IEnumerator Iter;
+            public int RefIndex, Failures;
+            public readonly Stopwatch Work = new Stopwatch();
+            public readonly Stopwatch Since = Stopwatch.StartNew();
+            public int Slices, Chunks;
+            public long Longest;
         }
 
         internal sealed class HeadingScan
@@ -375,12 +399,27 @@ namespace HebDocSearch.WordAddin
             var s = Find(doc);
             if (s == null || s.Text == null || s.Reading || !Typing.Active) return;
             if (!KeysPending(s)) return;
+            // קריאה שקטה, במנות קצרות בין ההקשות – בלי לעצור את Word (ואת ההקלדה בשדה החיפוש)
+            s.NeedsRead = true;
+            Wake(s, 0);
+        }
+
+        /// <summary>לפני חיפוש מהחלונית: אם המסמך השתנה מאז שנקרא (או עוד לא נקרא) – הוא נקרא עכשיו בשקט, במנות
+        /// קצרות, ו-true אומר "נסו שוב בעוד רגע". false – הטקסט מעודכן ואפשר לחפש מיד, בלי לעצור את Word.</summary>
+        public bool UpdatingQuietly(Word.Document doc)
+        {
+            var s = Find(doc);
+            if (s == null) return false;
+            if (s.Reading) return true;                          // הטקסט נקרא, והגרסה החדשה נבנית עכשיו
             try
             {
-                if (WordAvailable()) FocusGuard.Run(() => BeginRead(s));
+                if (s.Read == null && FocusGuard.Run(() => Fresh(s))) return false;
             }
-            catch (COMException e) { Log.Write("busy: " + e.Message); }
-            catch (Exception e) { Log.Error("refresh", e); }
+            catch { return false; }
+            s.NeedsRead = true;
+            s.Urgent = true;
+            Wake(s, 0);
+            return true;
         }
 
         public bool WillRead(Word.Document doc)
@@ -412,6 +451,7 @@ namespace HebDocSearch.WordAddin
         RawText ReadText(DocState s)
         {
             var sw = Stopwatch.StartNew();
+            s.Read = null;                             // קריאה שקטה שהתחילה – מיותרת
             s.ReadEditKeys = Typing.EditKeys;
             s.KeysSeen = s.ReadEditKeys;
             string raw = s.Doc.Content.Text;           // קריאה אחת של כל גוף המסמך
@@ -448,10 +488,15 @@ namespace HebDocSearch.WordAddin
                 else if (n.FootCount + n.EndCount <= 3000)
                 {
                     // שני הסוגים יחד (או סימנים מיוחדים): המקום של כל הפניה מ-Word – קריאה קצרה לכל הערה
+                    // (מעבר אחד על האוסף – לא Footnotes[i], שב-Word מתחיל כל פעם מההתחלה)
                     n.FootRefs = new int[n.FootCount];
-                    for (int i = 0; i < n.FootCount; i++) n.FootRefs[i] = doc.Footnotes[i + 1].Reference.Start;
+                    int k = 0;
+                    foreach (Word.Footnote f in doc.Footnotes) { if (k < n.FootCount) n.FootRefs[k] = f.Reference.Start; k++; }
+                    if (k != n.FootCount) throw new COMException("footnotes changed while reading");
                     n.EndRefs = new int[n.EndCount];
-                    for (int i = 0; i < n.EndCount; i++) n.EndRefs[i] = doc.Endnotes[i + 1].Reference.Start;
+                    k = 0;
+                    foreach (Word.Endnote e in doc.Endnotes) { if (k < n.EndCount) n.EndRefs[k] = e.Reference.Start; k++; }
+                    if (k != n.EndCount) throw new COMException("endnotes changed while reading");
                 }
             }
             catch (COMException e)
@@ -522,15 +567,27 @@ namespace HebDocSearch.WordAddin
 
                 if (next.NeedsRead)
                 {
-                    // קריאת הטקסט היא קריאה אחת שאי אפשר לחלק – מחכים להפסקה קצרה בהקלדה
-                    if (TypingIdleMs() >= (FocusGuard.InAddIn ? 1000 : 350) && !FocusGuard.MouseBusy() && WordAvailable())
-                        FocusGuard.Run(() => BeginRead(next));
+                    // קריאת הטקסט – במנות קצרות (כמה אלפיות שנייה כל אחת), כדי ש-Word לא ייעצר. מתחילים בהפסקה
+                    // קצרה בהקלדה; הקלדה במסמך באמצע הקריאה מבטלת אותה (מתחילים שוב כשההקלדה נעצרת)
+                    int budget = Math.Min(SliceBudget(), ReadSliceMs);
+                    if (next.Urgent) budget = FocusGuard.MouseDown ? 0 : ReadSliceMs;     // המשתמש מחכה לתוצאות
+                    else if (next.Read == null && TypingIdleMs() < 350) budget = 0;
+                    if (budget > 0 && WordAvailable())
+                    {
+                        var clock = Stopwatch.StartNew();
+                        FocusGuard.Run(() => BeginRead(next, budget));
+                        Slow("reading the text", clock, budget);
+                    }
                 }
                 else
                 {
                     int budget = SliceBudget();
                     if (budget > 0 && WordAvailable())
+                    {
+                        var clock = Stopwatch.StartNew();
                         FocusGuard.Run(() => HeadingSlice(next, budget));
+                        Slow("checking headings", clock, budget);
+                    }
                 }
             }
             catch (COMException e)
@@ -542,7 +599,15 @@ namespace HebDocSearch.WordAddin
             catch (Exception e)
             {
                 Log.Error("tick", e);
+                foreach (var s in _docs) if (s.NotBefore < DateTime.Now.AddSeconds(5)) s.NotBefore = DateTime.Now.AddSeconds(5);
             }
+        }
+
+        /// <summary>מנה ברקע שעצרה את Word ליותר ממה שתוכנן – נרשמת ביומן, כדי שאפשר יהיה לדעת מה תקע.</summary>
+        static void Slow(string what, Stopwatch clock, int budgetMs)
+        {
+            long ms = clock.ElapsedMilliseconds;
+            if (ms >= 150 && ms > budgetMs * 2) Log.Write($"slow: {what} held Word for {ms}ms (planned {budgetMs}ms)");
         }
 
         /// <summary>כמה אלפיות שנייה של עבודה מול Word מותר עכשיו. רק כתיבה עוצרת: מיד אחרי הקשה – כלום (Word
@@ -552,7 +617,7 @@ namespace HebDocSearch.WordAddin
         {
             int typing = TypingIdleMs();
             if (typing < 100) return 0;
-            int budget = typing < 1000 ? 12 : typing < 5000 ? 30 : 80;
+            int budget = typing < 1000 ? 12 : typing < 5000 ? 30 : 50;
             // לחיצה / סימון / גרירה בעכבר (ורגע אחריהם): לא נוגעים במסמך – זה מפריע לסימון ולהזזת הסמן
             if (FocusGuard.MouseBusy()) return 0;
             if (IdleMs() < 400) return Math.Min(budget, 16);          // העכבר זז / גלילה
@@ -574,10 +639,246 @@ namespace HebDocSearch.WordAddin
         }
 
         // ================================================================ קריאת הטקסט
-        void BeginRead(DocState s)
+        /// <summary>מנה אחת (עד budgetMs) של קריאת הטקסט: גוף המסמך, הערות השוליים והסיום, ומקומות ההפניות –
+        /// הכל בקריאות קצרות, שכל אחת מהן נגמרת בסוף פסקה. התוצאה זהה לקריאה אחת של הכל (ReadText).
+        /// מחזיר את הטקסט כשהקריאה הסתיימה, אחרת null. אם המסמך נערך באמצע – מתחילים מחדש מאוחר יותר.</summary>
+        RawText ReadSlice(DocState s, int budgetMs)
         {
-            if (Fresh(s)) { s.NeedsRead = false; return; }
-            RawText raw = ReadText(s);
+            var sw = Stopwatch.StartNew();
+            Word.Document doc = s.Doc;
+            TextRead r = s.Read;
+            if (r != null && r.Keys != Typing.EditKeys)
+            {
+                Log.Write("read: typing in the document while it was being read – starting again when the typing stops");
+                s.Read = null;
+                s.NotBefore = DateTime.Now.AddSeconds(2);
+                return null;
+            }
+            if (r == null)
+            {
+                r = new TextRead { Keys = Typing.EditKeys };
+                r.End0 = doc.Content.End;
+                r.Saved0 = doc.Saved;
+                r.StoryEnd = r.End0;
+                s.SelChanged = false;
+                s.SaveEvent = false;
+                s.Read = r;
+            }
+            r.Work.Start();
+            r.Slices++;
+            try
+            {
+                while (r.Phase < 5 && sw.ElapsedMilliseconds < budgetMs)
+                {
+                    ReadStep(doc, r);
+                    r.Failures = 0;
+                }
+            }
+            catch (COMException e)
+            {
+                // Word עסוק – ממשיכים מאותו מקום בעוד רגע. כישלון שחוזר שוב ושוב: בגוף המסמך – חוזרים לקריאה
+                // אחת של הכל (כמו פעם); בהערות – ממשיכים בלעדיהן
+                r.Failures++;
+                if (r.Phase == 0)
+                {
+                    if (r.Failures >= 15)
+                    {
+                        s.QuietFailures = 3;
+                        s.Read = null;
+                        Log.Write("read: reading in slices keeps failing – reading in one call instead: " + e.Message);
+                    }
+                    throw;
+                }
+                if (r.Failures < 3) throw;
+                Log.Write("notes: " + e.Message);
+                if (r.Notes != null) r.Notes.FootRefs = r.Notes.EndRefs = null;
+                r.Phase = 5;
+            }
+            finally
+            {
+                r.Work.Stop();
+                r.Longest = Math.Max(r.Longest, sw.ElapsedMilliseconds);
+            }
+            if (r.Phase < 5) return null;
+
+            s.Read = null;
+            if (r.Keys != Typing.EditKeys || doc.Content.End != r.End0 || (r.Saved0 && !doc.Saved))
+            {
+                Log.Write("read: the document changed while it was being read – starting again");
+                s.NotBefore = DateTime.Now.AddSeconds(2);
+                return null;
+            }
+            DocNotes notes = r.Notes ?? new DocNotes();
+            s.ReadEditKeys = r.Keys;
+            s.KeysSeen = r.Keys;
+            s.ReadEnd = r.End0;
+            s.ReadSaved = r.Saved0;
+            s.LastRead = DateTime.Now;
+            s.LastReadMs = r.Work.ElapsedMilliseconds;
+            Log.Write($"read {r.Raw.Length:N0} chars" +
+                      (notes.Empty ? "" : $" + {notes.FootCount:N0} footnotes ({notes.Footnotes.Length:N0} chars), {notes.EndCount:N0} endnotes ({notes.Endnotes.Length:N0} chars)" +
+                                          (notes.FootRefs == null && notes.EndRefs == null ? ", reference places unknown" : "")) +
+                      $" quietly: {r.Work.ElapsedMilliseconds}ms of work in {r.Slices} slices ({r.Chunks} reads) over {r.Since.ElapsedMilliseconds:N0}ms, longest slice {r.Longest}ms");
+            return new RawText { Main = r.Raw, Notes = notes };
+        }
+
+        static void ReadStep(Word.Document doc, TextRead r)
+        {
+            DocNotes n = r.Notes;
+            switch (r.Phase)
+            {
+                case 0:
+                    if (r.Pos < r.StoryEnd) { ReadChunk(doc, r, r.Main, 0); return; }
+                    r.Raw = r.Main.ToString();
+                    n = r.Notes = new DocNotes();
+                    n.FootCount = doc.Footnotes.Count;
+                    n.EndCount = doc.Endnotes.Count;
+                    if (n.FootCount == 0 && n.EndCount == 0) { r.Phase = 5; return; }
+                    StartStory(doc, r, 1);
+                    return;
+                case 1:
+                    if (r.Pos < r.StoryEnd) { ReadChunk(doc, r, r.Foot, 1); return; }
+                    n.Footnotes = r.Foot.ToString();
+                    StartStory(doc, r, 2);
+                    return;
+                case 2:
+                    if (r.Pos < r.StoryEnd) { ReadChunk(doc, r, r.End, 2); return; }
+                    n.Endnotes = r.End.ToString();
+                    StartRefs(doc, r);
+                    return;
+                case 3:
+                    if (r.RefIndex < n.FootCount && r.Iter.MoveNext())
+                    {
+                        var f = (Word.Footnote)r.Iter.Current;
+                        Word.Range fr = f.Reference;
+                        n.FootRefs[r.RefIndex++] = fr.Start;
+                        Release(fr);
+                        Release(f);
+                        return;
+                    }
+                    if (r.RefIndex != n.FootCount) throw new COMException("footnotes changed while reading");
+                    r.Iter = doc.Endnotes.GetEnumerator();
+                    r.RefIndex = 0;
+                    r.Phase = 4;
+                    return;
+                case 4:
+                    if (r.RefIndex < n.EndCount && r.Iter.MoveNext())
+                    {
+                        var e = (Word.Endnote)r.Iter.Current;
+                        Word.Range er = e.Reference;
+                        n.EndRefs[r.RefIndex++] = er.Start;
+                        Release(er);
+                        Release(e);
+                        return;
+                    }
+                    if (r.RefIndex != n.EndCount) throw new COMException("endnotes changed while reading");
+                    r.Iter = null;
+                    r.Phase = 5;
+                    return;
+            }
+        }
+
+        /// <summary>מתחילים לקרוא את הערות השוליים (1) או הסיום (2); אם אין – ממשיכים הלאה.</summary>
+        static void StartStory(Word.Document doc, TextRead r, int kind)
+        {
+            DocNotes n = r.Notes;
+            if (kind == 1 && n.FootCount == 0) kind = 2;
+            if (kind == 2 && n.EndCount == 0) { StartRefs(doc, r); return; }
+            Word.Range story = doc.StoryRanges[kind == 1 ? Word.WdStoryType.wdFootnotesStory : Word.WdStoryType.wdEndnotesStory];
+            r.Pos = story.Start;
+            r.StoryEnd = story.End;
+            Release(story);
+            r.Phase = kind;
+        }
+
+        /// <summary>מקום סימן ההפניה של כל הערה – אותו כלל כמו ב-ReadNotes: מהתו ‎\u0002‎ בגוף כשיש רק סוג אחד של
+        /// הערות, אחרת מ-Word (הערה אחרי הערה, במנות).</summary>
+        static void StartRefs(Word.Document doc, TextRead r)
+        {
+            DocNotes n = r.Notes;
+            string raw = r.Raw;
+            var marks = new List<int>();
+            for (int i = 0; i < raw.Length; i++) if (raw[i] == '\u0002') marks.Add(i);
+            r.Phase = 5;
+            if (n.EndCount == 0 && marks.Count == n.FootCount) { n.FootRefs = marks.ToArray(); n.RefsAreRaw = true; }
+            else if (n.FootCount == 0 && marks.Count == n.EndCount) { n.EndRefs = marks.ToArray(); n.RefsAreRaw = true; }
+            else if (n.FootCount + n.EndCount <= 3000)
+            {
+                n.FootRefs = new int[n.FootCount];
+                n.EndRefs = new int[n.EndCount];
+                r.RefIndex = 0;
+                r.Iter = doc.Footnotes.GetEnumerator();
+                r.Phase = 3;
+            }
+        }
+
+        static Word.Range StoryRange(Word.Document doc, int kind, int start, int end)
+        {
+            if (kind == 0) return doc.Range(start, end);
+            Word.Range range = doc.StoryRanges[kind == 1 ? Word.WdStoryType.wdFootnotesStory : Word.WdStoryType.wdEndnotesStory];
+            range.SetRange(start, end);
+            return range;
+        }
+
+        /// <summary>קריאה אחת קצרה: מהמקום הנוכחי עד סוף הפסקה שבה נגמרים Chunk התווים הבאים (גבול בסוף פסקה –
+        /// כדי שהחיבור של הקריאות יהיה בדיוק הטקסט של קריאה אחת). גודל הקריאה מתכוונן לפי הזמן שהיא לקחה.</summary>
+        static void ReadChunk(Word.Document doc, TextRead r, System.Text.StringBuilder into, int kind)
+        {
+            int want = (int)Math.Min((long)r.Pos + r.Chunk, r.StoryEnd);
+            int end = want;
+            if (want < r.StoryEnd)
+            {
+                try
+                {
+                    Word.Range at = StoryRange(doc, kind, want, want);
+                    Word.Paragraph para = at.Paragraphs.First;
+                    if (para != null)
+                    {
+                        Word.Range pr = para.Range;
+                        end = Math.Max(want, Math.Min(pr.End, r.StoryEnd));
+                        Release(pr);
+                        Release(para);
+                    }
+                    Release(at);
+                }
+                catch (COMException) { end = want; }        // אין פסקה במקום הזה – גבול באמצע
+            }
+            var clock = Stopwatch.StartNew();
+            Word.Range range = StoryRange(doc, kind, r.Pos, end);
+            string text = range.Text ?? "";
+            Release(range);
+            long ms = clock.ElapsedMilliseconds;
+            into.Append(text);
+            r.Pos = end;
+            r.Chunks++;
+            if (ms > ReadChunkMs) r.Chunk = Math.Max(2000, r.Chunk / 2);
+            else if (ms * 2 < ReadChunkMs) r.Chunk = Math.Min(200000, r.Chunk + r.Chunk / 2);
+        }
+
+        const int ReadSliceMs = 20;             // מנה אחת של קריאת טקסט ברקע
+        const int ReadChunkMs = 10;             // היעד לקריאה אחת מ-Word בתוך המנה
+
+        /// <summary>מנה אחת של קריאת הטקסט ברקע. כשהקריאה מסתיימת – הטקסט עובר לבנייה (בתהליכון אחר).</summary>
+        void BeginRead(DocState s, int budgetMs)
+        {
+            if (s.Read == null && Fresh(s)) { s.NeedsRead = s.Urgent = false; return; }
+            RawText raw;
+            if (s.QuietFailures >= 3) raw = ReadText(s);   // (נדיר) הקריאה במנות לא עובדת במסמך הזה
+            else
+            {
+                try { raw = ReadSlice(s, budgetMs); }
+                catch (COMException) { throw; }            // Word עסוק – מנסים שוב בעוד רגע (Tick)
+                catch (Exception e)
+                {
+                    s.QuietFailures++;
+                    s.Read = null;
+                    s.NotBefore = DateTime.Now.AddSeconds(2);
+                    Log.Error("quiet read", e);
+                    return;
+                }
+            }
+            if (raw == null) return;                       // ממשיכים במנה הבאה
+            s.Urgent = false;
             DocText previous = s.Text;
             if (previous != null) Reread(s);
             string path = null;
@@ -1196,14 +1497,14 @@ namespace HebDocSearch.WordAddin
         bool EnsureHeadingsCore(Word.Document doc, int budgetMs)
         {
             var s = StateOf(doc);
-            if (s.Text == null || !Fresh(s))
+            // בלי לקרוא כאן את המסמך: קריאה של הכל בבת אחת (ובניית הטקסט) עוצרת את Word לכמה שניות במסמך גדול.
+            // מסמך שעוד לא נקרא – נקרא ברקע, בשקט; מסמך שנערך – מתעדכן ברקע כשההקלדה נעצרת (Watch), ולפני
+            // חיפוש מהחלונית (UpdatingQuietly).
+            if (s.Text == null)
             {
-                DocText previous = s.Text;
-                RawText raw = ReadText(s);
-                if (previous != null) Reread(s);
-                DocText dt = previous != null && previous.TextHash == raw.Hash ? previous : DocText.Build(raw.Main, previous, raw.Notes);
-                Adopt(s, dt, previous);
-                s.NeedsRead = false;
+                s.NeedsRead = true;
+                Wake(s, 0);
+                return false;
             }
             CheckTouched(s);                                  // סגנון כותרת שהוחל במקום שבו הסמן היה?
             if (s.Text.HasLevels && !s.NeedsHeadings) return true;

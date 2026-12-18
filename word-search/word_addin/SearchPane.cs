@@ -30,6 +30,8 @@ namespace HebDocSearch.WordAddin
         Tuple<DocText, bool, int> _pendingCount;
         string _outlineKey;                                  // הגרסה שרשימת הכותרות המוצגת נבנתה ממנה
         readonly Timer _headingsRetry = new Timer { Interval = 150 };   // השלמת קריאת הכותרות במנות
+        readonly Timer _readRetry = new Timer { Interval = 60 };        // המסמך מתעדכן בשקט – מחפשים כשהוא מוכן
+        readonly Stopwatch _readWait = new Stopwatch();
         readonly Timer _cursorSync = new Timer { Interval = 250 };      // הכותרת שהסמן תחתיה – רגע אחרי שהסמן נעצר
         bool _outlineDirty;                                  // הסמן זז בזמן שהרשימה לא הוצגה
         int _lastWidth, _initialWidth, _savedWidth;           // רוחב החלונית – נשמר רק אחרי גרירה של המשתמש
@@ -87,6 +89,12 @@ namespace HebDocSearch.WordAddin
                 var pending = _pendingCount;
                 _pendingCount = null;
                 if (pending != null && pending.Item3 == _generation && !_busy) CountOtherMode(pending.Item1, pending.Item2, pending.Item3);
+            };
+            _readRetry.Tick += (s, e) =>
+            {
+                _readRetry.Stop();
+                if (_view.Query.Length > 0) RunSearch();
+                else _readWait.Reset();
             };
             _headingsRetry.Tick += (s, e) =>
             {
@@ -215,8 +223,10 @@ namespace HebDocSearch.WordAddin
             DocText text = _addin.Preparer?.HeadingsText(_doc);
             if (text == null)
             {
-                // הכותרות עוד לא נקראו (מסמך שנפתח עכשיו) – מקדמים את הקריאה, במנה קצרה
-                try { _addin.Preparer?.EnsureHeadings(_doc, 150); }
+                // הכותרות עוד לא נקראו (מסמך שנפתח עכשיו) – מקדמים את הקריאה, במנה קצרה. לא בזמן הקלדה:
+                // ההכנה ברקע ממשיכה ממילא, במנות שלא מורגשות
+                if (Typing.IdleMs < 1000) return;
+                try { _addin.Preparer?.EnsureHeadings(_doc, 40); }
                 catch (Exception ex) { Log.Error("outline", ex); }
                 return;
             }
@@ -323,15 +333,27 @@ namespace HebDocSearch.WordAddin
             bool headings = _view.HeadingsOnly;
             var sw = Stopwatch.StartNew();
             _headingsRetry.Stop();
+            _readRetry.Stop();
             try
             {
+                // המסמך נערך מאז שנקרא: הוא מתעדכן בשקט (במנות קצרות, בלי לעצור את Word), ומחפשים כשהוא מוכן.
+                // רק אם זה לא מסתיים תוך כמה שניות – קוראים אותו בבת אחת, כמו קודם.
+                if (_readWait.ElapsedMilliseconds < 8000 && _addin.Preparer.UpdatingQuietly(_doc))
+                {
+                    if (!_readWait.IsRunning) _readWait.Start();
+                    _view.BeginSearch(_readWait.ElapsedMilliseconds > 300, "מעדכן את המסמך…");
+                    _busy = false;
+                    _readRetry.Start();
+                    return;
+                }
+                _readWait.Reset();
                 // "כותרות" לפני שהכותרות נקראו – משלימים עכשיו, במנות קצרות (Word ממשיך להגיב בין המנות)
                 if (headings && !_addin.Preparer.HeadingsReady(_doc))
                 {
                     int found = _addin.Preparer.HeadingsFoundSoFar(_doc);
                     _view.BeginSearch(true, found > 0 ? $"קורא את הכותרות… ({found:N0} עד עכשיו)" : "קורא את הכותרות של המסמך…");
                     _view.Update();
-                    if (!_addin.Preparer.EnsureHeadings(_doc, 700))
+                    if (!_addin.Preparer.EnsureHeadings(_doc, 200))
                     {
                         _busy = false;
                         _headingsRetry.Start();
@@ -620,6 +642,8 @@ namespace HebDocSearch.WordAddin
                 _cursorSync.Dispose();
                 _headingsRetry.Stop();
                 _headingsRetry.Dispose();
+                _readRetry.Stop();
+                _readRetry.Dispose();
                 _countOther.Stop();
                 _countOther.Dispose();
                 _timer.Stop();
