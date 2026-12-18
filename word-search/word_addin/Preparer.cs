@@ -93,6 +93,17 @@ namespace HebDocSearch.WordAddin
             public TextRead Read;               // קריאה שקטה של הטקסט שעוד לא הסתיימה (במנות קצרות)
             public bool Urgent;                 // המשתמש מחכה לקריאה הזו (חיפוש מהחלונית) – לא מחכים להפסקה בהקלדה
             public int QuietFailures;           // הקריאה השקטה נכשלה שוב ושוב במסמך הזה – חוזרים לקריאה אחת
+
+            // עדכון נקודתי: אחרי הקלדה קוראים רק את הפסקאות שסביב המקומות שבהם הסמן היה, לא את כל המסמך
+            public RawText Raw;                 // הטקסט כפי שנקרא בפעם האחרונה
+            public bool SelKnown, SelMain;      // הבחירה האחרונה שראינו במסמך (SelMain – בגוף המסמך, לא בהערות)
+            public int SelStart, SelEnd, SelKeys, SelDocEnd;   // איפה היא הייתה, מונה ההקשות ואורך המסמך באותו רגע
+            public long EditLo = long.MaxValue, EditHi = -1;   // התחום שבו הוקלד מאז הקריאה האחרונה
+            public long EditSlack;              // כמה המקומות האלה עלולים לזוז (הקלדה במקום אחר לפניהם)
+            public bool EditElsewhere;          // הוקלד במקום שלא ידוע (הערות שוליים, לפני שראינו בחירה) – קוראים הכל
+            public int ReadJumpKeys;            // Typing.JumpKeys בקריאה האחרונה (ביטול / חיפוש והחלפה – קוראים הכל)
+            public int LocalUpdates;            // כמה עדכונים נקודתיים היו מאז הקריאה המלאה האחרונה
+            public bool FullCheck;              // הקריאה הבאה – מלאה (אימות שקט של העדכונים הנקודתיים)
         }
 
         /// <summary>קריאה של טקסט המסמך במנות קצרות – כדי ש-Word לא ייעצר אף פעם ליותר מכמה אלפיות שנייה.</summary>
@@ -114,6 +125,7 @@ namespace HebDocSearch.WordAddin
             public readonly Stopwatch Since = Stopwatch.StartNew();
             public int Slices, Chunks;
             public long Longest;
+            public bool Verify;                 // המסמך לא נערך מאז העדכון הנקודתי האחרון – הקריאה הזו מאמתת אותו
         }
 
         internal sealed class HeadingScan
@@ -308,8 +320,63 @@ namespace HebDocSearch.WordAddin
         public event Action<Word.Document> CursorMoved;
         bool _pausedForWordUi;
 
+        /// <summary>איפה הסמן, ובאיזה מקום הוקלד מאז הבחירה הקודמת – כדי שאחרי הקלדה אפשר יהיה לקרוא רק את
+        /// הסביבה של המקומות האלה. ההקלדה עצמה לא מדווחת; יודעים רק שבין שתי בחירות המונה של ההקשות עלה, ולכן
+        /// מה שהוקלד נמצא ליד הבחירה הקודמת (עד מספר ההקשות והשינוי באורך המסמך לכל כיוון).</summary>
+        void TrackCursor(Word.Selection sel)
+        {
+            DocState s = null;
+            try
+            {
+                if (sel == null) return;
+                s = Find(sel.Document);
+                if (s == null) return;
+                int keys = Typing.EditKeys;
+                int docEnd = s.Doc.Content.End;
+                if (!s.SelKnown && s.Text != null && keys != s.ReadEditKeys) s.EditElsewhere = true;   // הוקלד לפני שידענו איפה
+                NoteBurst(s, keys, docEnd);
+                s.SelMain = sel.StoryType == Word.WdStoryType.wdMainTextStory;
+                s.SelStart = sel.Start;
+                s.SelEnd = sel.End;
+                s.SelKeys = keys;
+                s.SelDocEnd = docEnd;
+                s.SelKnown = true;
+            }
+            catch
+            {
+                // לא ידוע איפה הסמן – העדכון הבא יקרא את כל המסמך (בשקט)
+                if (s != null) { s.SelKnown = false; s.EditElsewhere = true; }
+                else foreach (var x in _docs) { x.SelKnown = false; x.EditElsewhere = true; }
+            }
+        }
+
+        static void NoteBurst(DocState s, int keys, int docEnd)
+        {
+            if (!s.SelKnown || keys == s.SelKeys) return;
+            if (!s.SelMain) { s.EditElsewhere = true; return; }        // הוקלד בהערות השוליים / הסיום
+            long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
+            long margin = burst + Math.Abs((long)docEnd - s.SelDocEnd);
+            s.EditLo = Math.Min(s.EditLo, Math.Max(0, s.SelStart - margin));
+            s.EditHi = Math.Max(s.EditHi, s.SelEnd + margin);
+            s.EditSlack += margin + (s.SelEnd - s.SelStart);
+        }
+
+        /// <summary>הטקסט נקרא (בכל דרך): מכאן עוקבים מחדש אחרי מה שיוקלד.</summary>
+        void ReadDone(DocState s, RawText raw, bool full)
+        {
+            s.Raw = raw;
+            s.EditLo = long.MaxValue;
+            s.EditHi = -1;
+            s.EditSlack = 0;
+            s.EditElsewhere = false;
+            s.ReadJumpKeys = Typing.JumpKeys;
+            if (full) { s.LocalUpdates = 0; s.FullCheck = false; }
+            else s.LocalUpdates++;
+        }
+
         public void OnSelectionChange(Word.Selection sel)
         {
+            TrackCursor(sel);                                                             // תמיד – גם בבחירה שלנו
             if (unchecked(Environment.TickCount - _ignoreSelectionUntil) < 0) return;     // הבחירה שלנו
             foreach (var x in _docs) x.SelChanged = true;
             try
@@ -320,7 +387,8 @@ namespace HebDocSearch.WordAddin
                 try { CursorMoved?.Invoke(s.Doc); }                  // רשימת הכותרות מסמנת את הכותרת שהסמן תחתיה
                 catch (Exception e) { Log.Error("cursor moved", e); }
                 // הסמן זז כי Word קפץ לתוצאה של החיפוש שלו (המיקוד בחלונית הניווט) – זו לא עריכה ולא מקום לבדוק
-                if (FocusGuard.InWordUi) return;
+                // (תיבת דו-שיח כמו "חיפוש והחלפה" כן יכולה לערוך – שם ממשיכים)
+                if (FocusGuard.InWordUi && !FocusGuard.InDialog) return;
                 s.KeysSeen = Typing.EditKeys;                       // הקשות שהגיעו למסמך הזה
                 int a = sel.Start, b = sel.End;
                 var list = s.Touched;
@@ -445,7 +513,8 @@ namespace HebDocSearch.WordAddin
         {
             public string Main;
             public DocNotes Notes;
-            public string Hash => DocText.Hash(Main, Notes);
+            string _hash;
+            public string Hash => _hash ?? (_hash = DocText.Hash(Main, Notes));      // מחושב פעם אחת
         }
 
         RawText ReadText(DocState s)
@@ -466,7 +535,9 @@ namespace HebDocSearch.WordAddin
                       (notes.Empty ? "" : $" + {notes.FootCount:N0} footnotes ({notes.Footnotes.Length:N0} chars), {notes.EndCount:N0} endnotes ({notes.Endnotes.Length:N0} chars)" +
                                           (notes.FootRefs == null && notes.EndRefs == null ? ", reference places unknown" : "")) +
                       $" in {sw.ElapsedMilliseconds}ms");
-            return new RawText { Main = raw, Notes = notes };
+            var result = new RawText { Main = raw, Notes = notes };
+            ReadDone(s, result, true);
+            return result;
         }
 
         /// <summary>הערות השוליים והסיום: הטקסט של כל סוג בקריאה אחת (StoryRanges), ומקום סימן ההפניה של כל
@@ -639,6 +710,204 @@ namespace HebDocSearch.WordAddin
         }
 
         // ================================================================ קריאת הטקסט
+        const int LocalLimit = 200000;          // עדכון נקודתי – עד תחום כזה (במקומות במסמך); מעבר לזה קריאה מלאה
+
+        RawText TryLocal(DocState s)
+        {
+            if (s.Text == null || s.Raw == null || !s.SelKnown || s.EditElsewhere) return null;
+            if (Typing.EditKeys == s.ReadEditKeys) return null;          // לא הוקלד כלום – השינוי הגיע ממקום אחר
+            if (Typing.JumpKeys != s.ReadJumpKeys) return null;          // ביטול / חיפוש והחלפה – בכל מקום במסמך
+            if (s.Text.TextHash != s.Raw.Hash) return null;              // הטקסט השמור אינו הגרסה שבזיכרון (נבנית עכשיו)
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                string why;
+                RawText raw = ReadLocal(s, out why);
+                if (raw == null) Log.Write($"local update not possible ({why}) – reading the whole document quietly");
+                else Slow("local update", sw, 60);
+                return raw;
+            }
+            catch (Exception e)
+            {
+                Log.Write("local update failed (" + e.Message + ") – reading the whole document quietly");
+                return null;
+            }
+        }
+
+        /// <summary>עדכון נקודתי אחרי הקלדה: שתי פסקאות "עוגן" שלא השתנו – אחת לפני התחום שבו הוקלד ואחת אחריו –
+        /// נמצאות במסמך לפי הטקסט שלהן, ורק מה שביניהן נקרא מחדש ומוחלף בטקסט השמור. התוצאה זהה לקריאה של כל
+        /// המסמך. כל ספק (עוגן שלא נמצא, אורך שלא מתאים, הערת שוליים שנוספה) – null, והמסמך נקרא כולו בשקט.</summary>
+        RawText ReadLocal(DocState s, out string why)
+        {
+            var sw = Stopwatch.StartNew();
+            Word.Document doc = s.Doc;
+            DocText text = s.Text;
+            RawText old = s.Raw;
+            DocNotes notes = old.Notes ?? new DocNotes();
+            int keys = Typing.EditKeys;
+            int end1 = doc.Content.End;
+            long d = (long)end1 - s.ReadEnd;
+
+            // התחום שבו הוקלד: מה שנרשם בין הבחירות, ועוד ההקלדה מאז הבחירה האחרונה
+            long lo = s.EditLo, hi = s.EditHi, slack = s.EditSlack + Math.Abs(d);
+            if (keys != s.SelKeys)
+            {
+                if (!s.SelMain) { why = "typing in the notes"; return null; }
+                long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
+                long margin = burst + Math.Abs((long)end1 - s.SelDocEnd);
+                lo = Math.Min(lo, s.SelStart - margin);
+                hi = Math.Max(hi, s.SelEnd + margin);
+                slack += margin + (s.SelEnd - s.SelStart);
+            }
+            if (hi < 0 || lo > hi) { why = "the place is not known"; return null; }
+            lo = Math.Max(0, lo - slack);
+            hi = Math.Min(int.MaxValue - 1, hi + slack);
+            if (hi - lo > LocalLimit) { why = $"the edited area is large ({hi - lo:N0})"; return null; }
+            int n = text.MainCount;
+            if (n < 8) { why = "a very short document"; return null; }
+            if ((notes.FootRefs != null || notes.EndRefs != null) && !notes.RefsAreRaw)
+            { why = "footnotes and endnotes together"; return null; }
+            if (doc.Footnotes.Count != notes.FootCount || doc.Endnotes.Count != notes.EndCount)
+            { why = "a note was added or removed"; return null; }
+
+            // העוגנים: פסקה לפני התחום ופסקה אחריו, שהטקסט שלהן מספיק ארוך ולא חוזר בסביבה
+            int i0 = Anchor(text, text.ParagraphAt((int)lo, null) - 1, -1);
+            int i1 = Anchor(text, text.ParagraphAt((int)hi, null) + 2, +1);
+            if (i0 == int.MinValue || i1 == int.MinValue) { why = "no distinct paragraph nearby"; return null; }
+            int a = 0, b = end1;
+            if (i0 >= 0)
+            {
+                Word.Paragraph p = text.LocateParagraph(doc, i0, end1);
+                if (p == null) { why = "the paragraph before was not found"; return null; }
+                Word.Range pr = p.Range;
+                a = pr.Start;
+                Release(pr);
+                Release(p);
+            }
+            if (i1 < n)
+            {
+                Word.Paragraph p = text.LocateParagraph(doc, i1, end1, (int)Math.Max(int.MinValue / 2, Math.Min(int.MaxValue / 2, d)));
+                if (p == null) { why = "the paragraph after was not found"; return null; }
+                Word.Range pr = p.Range;
+                b = pr.Start;
+                Release(pr);
+                Release(p);
+            }
+            if (b <= a || b - a > 2 * LocalLimit) { why = $"the area between the anchors is not usable ({a:N0}–{b:N0})"; return null; }
+
+            // המקומות של העוגנים בטקסט השמור (אותה חלוקה לפסקאות כמו ב-DocText)
+            string main = old.Main;
+            RawStarts(main, Math.Max(0, i0), i1, out int ra, out int rb);
+            if (i1 >= n) rb = main.Length;
+            if (ra < 0 || rb < 0 || rb < ra) { why = "the saved text does not match"; return null; }
+            if (i0 >= 0 && !DocText.SameText(DocText.Clean(FirstParagraph(main, ra)), text.Texts[i0])
+                || i1 < n && !DocText.SameText(DocText.Clean(FirstParagraph(main, rb)), text.Texts[i1]))
+            { why = "the saved text does not match"; return null; }
+
+            Word.Range range = doc.Range(a, b);
+            string mid = range.Text ?? "";
+            Release(range);
+            if (i1 < n && !(mid.EndsWith("\r", StringComparison.Ordinal) || mid.EndsWith("\r\a", StringComparison.Ordinal)))
+            { why = "the new text does not end at a paragraph"; return null; }
+            string was = main.Substring(ra, rb - ra);
+            // האורך: מה שהשתנה באורך הקטע חייב להיות בדיוק מה שהשתנה באורך המסמך – אחרת נערך גם מקום אחר
+            if (Places(mid) - Places(was) != d) { why = "another place was edited too"; return null; }
+            if (Count(mid, '\u0002') != Count(was, '\u0002')) { why = "a note reference changed"; return null; }
+            if (doc.Content.End != end1 || Typing.EditKeys != keys) { why = "typing during the update"; return null; }
+
+            string now = main;
+            if (mid != was)
+            {
+                var sb = new System.Text.StringBuilder(main.Length - was.Length + mid.Length);
+                sb.Append(main, 0, ra).Append(mid).Append(main, rb, main.Length - rb);
+                now = sb.ToString();
+            }
+            DocNotes newNotes = notes;
+            if (notes.RefsAreRaw && !ReferenceEquals(now, main))
+            {
+                // מקומות ההפניות להערות נספרים בטקסט עצמו – סופרים אותם מחדש (ההערות עצמן לא השתנו)
+                var marks = new List<int>();
+                for (int i = 0; i < now.Length; i++) if (now[i] == '\u0002') marks.Add(i);
+                if (marks.Count != (notes.FootRefs ?? notes.EndRefs ?? new int[0]).Length) { why = "a note reference changed"; return null; }
+                newNotes = new DocNotes { Footnotes = notes.Footnotes, Endnotes = notes.Endnotes, FootCount = notes.FootCount, EndCount = notes.EndCount, RefsAreRaw = true };
+                if (notes.FootRefs != null) newNotes.FootRefs = marks.ToArray();
+                else newNotes.EndRefs = marks.ToArray();
+            }
+
+            s.ReadEditKeys = keys;
+            s.KeysSeen = keys;
+            s.ReadEnd = end1;
+            s.ReadSaved = doc.Saved;
+            s.SelChanged = false;
+            s.SaveEvent = false;
+            s.LastRead = DateTime.Now;
+            s.LastReadMs = sw.ElapsedMilliseconds;
+            var result = new RawText { Main = now, Notes = newNotes };
+            ReadDone(s, result, false);
+            Log.Write($"local update: re-read {mid.Length:N0} chars (paragraphs {Math.Max(0, i0):N0}–{Math.Min(n, i1):N0} of {n:N0}) in {sw.ElapsedMilliseconds}ms, instead of {main.Length:N0}");
+            why = null;
+            return result;
+        }
+
+        /// <summary>פסקת עוגן: מהפסקה i בכיוון dir, הראשונה שהטקסט שלה ארוך דיו ואינו חוזר בסביבתה. ‎-1 / MainCount –
+        /// הגענו לתחילת המסמך / לסופו (גם זה עוגן); int.MinValue – לא נמצאה.</summary>
+        static int Anchor(DocText text, int i, int dir)
+        {
+            int n = text.MainCount;
+            for (int step = 0; step < 40; step++, i += dir)
+            {
+                if (i < 0) return -1;
+                if (i >= n) return n;
+                string t = DocText.Norm(text.Texts[i]);
+                if (t.Length < 12) continue;
+                bool repeated = false;
+                for (int j = Math.Max(0, i - 64); j <= Math.Min(n - 1, i + 64) && !repeated; j++)
+                    repeated = j != i && text.Texts[j].Length > 0 && DocText.Norm(text.Texts[j]) == t;
+                if (!repeated) return i;
+            }
+            return int.MinValue;
+        }
+
+        /// <summary>המקום בטקסט השמור שבו מתחילות הפסקאות p0 ו-p1 (אותה חלוקה כמו DocText.Split: פסקה נגמרת בסוף
+        /// פסקה, ובטבלה – בסוף תא). ‎-1 אם אין פסקה כזו.</summary>
+        static void RawStarts(string raw, int p0, int p1, out int r0, out int r1)
+        {
+            r0 = p0 == 0 ? 0 : -1;
+            r1 = p1 == 0 ? 0 : -1;
+            int para = 0;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] != '\r') continue;
+                if (i + 1 < raw.Length && raw[i + 1] == '\a') i++;
+                para++;
+                if (para == p0) r0 = i + 1;
+                if (para == p1) { r1 = i + 1; return; }
+            }
+        }
+
+        static string FirstParagraph(string raw, int start)
+        {
+            if (start >= raw.Length) return "";
+            int end = raw.IndexOf('\r', start);
+            return end < 0 ? raw.Substring(start) : raw.Substring(start, end - start);
+        }
+
+        /// <summary>כמה מקומות במסמך הטקסט תופס: סוף תא בטבלה נקרא כשני תווים אבל הוא מקום אחד.</summary>
+        static long Places(string text)
+        {
+            long n = text.Length;
+            for (int i = 0; i + 1 < text.Length; i++)
+                if (text[i] == '\r' && text[i + 1] == '\a') { n--; i++; }
+            return n;
+        }
+
+        static int Count(string text, char c)
+        {
+            int n = 0;
+            foreach (char x in text) if (x == c) n++;
+            return n;
+        }
+
         /// <summary>מנה אחת (עד budgetMs) של קריאת הטקסט: גוף המסמך, הערות השוליים והסיום, ומקומות ההפניות –
         /// הכל בקריאות קצרות, שכל אחת מהן נגמרת בסוף פסקה. התוצאה זהה לקריאה אחת של הכל (ReadText).
         /// מחזיר את הטקסט כשהקריאה הסתיימה, אחרת null. אם המסמך נערך באמצע – מתחילים מחדש מאוחר יותר.</summary>
@@ -659,6 +928,7 @@ namespace HebDocSearch.WordAddin
                 r = new TextRead { Keys = Typing.EditKeys };
                 r.End0 = doc.Content.End;
                 r.Saved0 = doc.Saved;
+                r.Verify = s.LocalUpdates > 0 && s.Raw != null && r.Keys == s.ReadEditKeys && r.End0 == s.ReadEnd;
                 r.StoryEnd = r.End0;
                 s.SelChanged = false;
                 s.SaveEvent = false;
@@ -719,7 +989,17 @@ namespace HebDocSearch.WordAddin
                       (notes.Empty ? "" : $" + {notes.FootCount:N0} footnotes ({notes.Footnotes.Length:N0} chars), {notes.EndCount:N0} endnotes ({notes.Endnotes.Length:N0} chars)" +
                                           (notes.FootRefs == null && notes.EndRefs == null ? ", reference places unknown" : "")) +
                       $" quietly: {r.Work.ElapsedMilliseconds}ms of work in {r.Slices} slices ({r.Chunks} reads) over {r.Since.ElapsedMilliseconds:N0}ms, longest slice {r.Longest}ms");
-            return new RawText { Main = r.Raw, Notes = notes };
+            if (r.Verify)
+            {
+                // אימות: המסמך לא נערך מאז העדכון הנקודתי האחרון, ולכן הקריאה המלאה צריכה לתת בדיוק אותו טקסט
+                bool same = string.Equals(s.Raw.Main, r.Raw, StringComparison.Ordinal)
+                            && s.Raw.Notes.Footnotes == notes.Footnotes && s.Raw.Notes.Endnotes == notes.Endnotes;
+                Log.Write(same ? $"local updates ({s.LocalUpdates}) confirmed by the full read"
+                               : $"local updates ({s.LocalUpdates}) MISSED a change – corrected by the full read");
+            }
+            var result = new RawText { Main = r.Raw, Notes = notes };
+            ReadDone(s, result, true);
+            return result;
         }
 
         static void ReadStep(Word.Document doc, TextRead r)
@@ -861,9 +1141,13 @@ namespace HebDocSearch.WordAddin
         /// <summary>מנה אחת של קריאת הטקסט ברקע. כשהקריאה מסתיימת – הטקסט עובר לבנייה (בתהליכון אחר).</summary>
         void BeginRead(DocState s, int budgetMs)
         {
-            if (s.Read == null && Fresh(s)) { s.NeedsRead = s.Urgent = false; return; }
-            RawText raw;
-            if (s.QuietFailures >= 3) raw = ReadText(s);   // (נדיר) הקריאה במנות לא עובדת במסמך הזה
+            if (s.FullCheck && Typing.EditKeys != s.ReadEditKeys) s.FullCheck = false;   // נערך שוב – האימות יחכה
+            if (s.Read == null && !s.FullCheck && Fresh(s)) { s.NeedsRead = s.Urgent = false; return; }
+            // קודם עדכון נקודתי: רק הפסקאות שסביב המקום שבו הוקלד. אם אי אפשר לדעת בוודאות מה השתנה – קריאה
+            // מלאה, במנות שקטות
+            RawText raw = s.Read == null && !s.FullCheck ? TryLocal(s) : null;
+            if (raw != null) { }
+            else if (s.QuietFailures >= 3) raw = ReadText(s);   // (נדיר) הקריאה במנות לא עובדת במסמך הזה
             else
             {
                 try { raw = ReadSlice(s, budgetMs); }
@@ -1152,6 +1436,13 @@ namespace HebDocSearch.WordAddin
                 }
                 else if (s.Touched.Count > 0 && typing >= 3000)
                     CheckTouched(s);                              // סגנון כותרת שהוחל במקום שבו הסמן היה?
+                else if (s.LocalUpdates > 0 && typing >= 30000 && (now - s.LastRead).TotalSeconds >= 30)
+                {
+                    // אחרי עדכונים נקודתיים, כשהמשתמש נח: קריאה מלאה אחת, במנות שקטות – מאמתת שלא הוחמץ שינוי
+                    s.FullCheck = true;
+                    s.NeedsRead = true;
+                    Wake(s, 0);
+                }
             }
         }
 

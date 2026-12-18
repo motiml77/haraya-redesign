@@ -79,6 +79,25 @@ namespace HebDocSearch.WordAddin
             }
         }
 
+        [DllImport("user32.dll")]
+        static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+        /// <summary>המיקוד בתיבת דו-שיח של Word (חיפוש והחלפה, מאקרו…) – חלון נפרד מהחלון הראשי, בשונה מחלונית
+        /// הניווט ומרצועת הכלים. מה שמקלידים שם יכול לשנות טקסט בכל מקום במסמך.</summary>
+        public static bool InDialog
+        {
+            get
+            {
+                IntPtr f = GetFocus();
+                if (f == IntPtr.Zero || Control.FromChildHandle(f) != null) return false;
+                IntPtr root = GetAncestor(f, 2);                 // GA_ROOT
+                if (root == IntPtr.Zero) return false;
+                var sb = new System.Text.StringBuilder(64);
+                try { GetClassName(root, sb, sb.Capacity); } catch { return false; }
+                return sb.ToString() != "OpusApp";
+            }
+        }
+
         /// <summary>המחלקה של החלון שבו המיקוד (ליומן).</summary>
         public static string FocusClass { get { IntPtr f = GetFocus(); return f == IntPtr.Zero ? "" : ClassOf(f); } }
 

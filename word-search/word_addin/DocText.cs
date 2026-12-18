@@ -643,11 +643,12 @@ namespace HebDocSearch.WordAddin
 
         /// <summary>הפסקה במסמך (ל-OutlineLevel) – במקום המשוער, או בין הפסקאות הסמוכות לו (עד 60 לכל כיוון).
         /// בלי Find (נקרא ברקע לכל פסקה שנערכה). null אם לא נמצאה.</summary>
-        public Word.Paragraph LocateParagraph(Word.Document doc, int para, int docEnd)
+        public Word.Paragraph LocateParagraph(Word.Document doc, int para, int docEnd, int shift = 0)
         {
             if (para < 0 || para >= Texts.Count || docEnd <= 0) return null;
             string text = Texts[para];
-            int guess = Math.Min(EstimatedStart(para), docEnd - 1);
+            // shift: בכמה המקום זז מאז שהטקסט נקרא (הקלדה לפני הפסקה הזו)
+            int guess = (int)Math.Max(0, Math.Min((long)EstimatedStart(para) + shift, docEnd - 1));
             Word.Paragraph at = RangeIn(doc, para, guess, guess).Paragraphs.First;
             if (at == null) return null;
             if (IsParagraph(at, para, text)) return at;

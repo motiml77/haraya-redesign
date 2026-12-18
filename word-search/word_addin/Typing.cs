@@ -19,6 +19,11 @@ namespace HebDocSearch.WordAddin
         static IntPtr _hook;
         static int _lastKey = Environment.TickCount - 60000;
         static int _editKeys;
+        static int _jumpKeys;
+
+        /// <summary>מונה של הקשות שיכולות לשנות טקסט במקום שאינו ליד הסמן: ביטול / חזרה (Ctrl+Z / Ctrl+Y), והקלדה
+        /// בתיבת דו-שיח של Word (חיפוש והחלפה). אחרי הקשה כזו המסמך נקרא כולו, לא רק סביב הסמן.</summary>
+        public static int JumpKeys => _jumpKeys;
 
         /// <summary>מונה של הקשות שאולי ערכו את המסמך (עולה בכל הקשה כזו; משווים לערך הקודם).</summary>
         public static int EditKeys => _editKeys;
@@ -55,7 +60,17 @@ namespace HebDocSearch.WordAddin
                 bool down = ((long)lParam & 0x80000000L) == 0;
                 // רק הקשות בטקסט של המסמך: לא בחלונית שלנו, ולא בחלק אחר של Word (שדה החיפוש של חלונית הניווט,
                 // תיבת דו-שיח) – הקלדה שם אינה עריכה, ואסור שתגרום לקריאה מחדש של המסמך
-                if (down && CanEdit((int)wParam) && !FocusGuard.InAddIn && !FocusGuard.InWordUi) unchecked { _editKeys++; }
+                if (down && CanEdit((int)wParam) && !FocusGuard.InAddIn)
+                {
+                    int vk = (int)wParam;
+                    if (!FocusGuard.InWordUi)
+                    {
+                        unchecked { _editKeys++; }
+                        bool ctrl = GetKeyState(0x11) < 0 && GetKeyState(0x12) >= 0;
+                        if (ctrl && (vk == 0x5A || vk == 0x59)) unchecked { _jumpKeys++; }
+                    }
+                    else if (FocusGuard.InDialog) unchecked { _editKeys++; _jumpKeys++; }      // חיפוש והחלפה וכדומה
+                }
             }
             return CallNextHookEx(_hook, code, wParam, lParam);
         }
