@@ -100,6 +100,9 @@ namespace HebDocSearch.WordAddin
             public int SelStart, SelEnd, SelKeys, SelDocEnd;   // איפה היא הייתה, מונה ההקשות ואורך המסמך באותו רגע
             public long EditLo = long.MaxValue, EditHi = -1;   // התחום שבו הוקלד מאז הקריאה האחרונה
             public long EditSlack;              // כמה המקומות האלה עלולים לזוז (הקלדה במקום אחר לפניהם)
+            public int EditCount;               // בכמה מקומות נערך (מקום אחד – אין מה שיזיז אותו)
+            public int WatchEnd = -1;           // אורך המסמך בבדיקה האחרונה, ומתי הוא השתנה – כדי לעדכן רק
+            public DateTime ChangedAt;          // כשהמסמך "נרגע" (הדבקה גדולה, כמה פעולות עכבר ברצף)
             public bool EditElsewhere;          // הוקלד במקום שלא ידוע (הערות שוליים, לפני שראינו בחירה) – קוראים הכל
             public int ReadJumpKeys;            // Typing.JumpKeys בקריאה האחרונה (ביטול / חיפוש והחלפה – קוראים הכל)
             public int LocalUpdates;            // כמה עדכונים נקודתיים היו מאז הקריאה המלאה האחרונה
@@ -352,8 +355,10 @@ namespace HebDocSearch.WordAddin
 
         static void NoteBurst(DocState s, int keys, int docEnd)
         {
-            if (!s.SelKnown || keys == s.SelKeys) return;
+            // נערך ליד הבחירה הקודמת: הוקלד משהו, או שאורך המסמך השתנה (הדבקה / מחיקה בעכבר)
+            if (!s.SelKnown || (keys == s.SelKeys && docEnd == s.SelDocEnd)) return;
             if (!s.SelMain) { s.EditElsewhere = true; return; }        // הוקלד בהערות השוליים / הסיום
+            s.EditCount++;
             long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
             long margin = burst + Math.Abs((long)docEnd - s.SelDocEnd);
             s.EditLo = Math.Min(s.EditLo, Math.Max(0, s.SelStart - margin));
@@ -368,6 +373,7 @@ namespace HebDocSearch.WordAddin
             s.EditLo = long.MaxValue;
             s.EditHi = -1;
             s.EditSlack = 0;
+            s.EditCount = 0;
             s.EditElsewhere = false;
             s.ReadJumpKeys = Typing.JumpKeys;
             if (full) { s.LocalUpdates = 0; s.FullCheck = false; }
@@ -710,12 +716,11 @@ namespace HebDocSearch.WordAddin
         }
 
         // ================================================================ קריאת הטקסט
-        const int LocalLimit = 200000;          // עדכון נקודתי – עד תחום כזה (במקומות במסמך); מעבר לזה קריאה מלאה
+        const int LocalLimit = 400000;          // עדכון נקודתי – עד תחום כזה (במקומות במסמך); מעבר לזה קריאה מלאה
 
         RawText TryLocal(DocState s)
         {
             if (s.Text == null || s.Raw == null || !s.SelKnown || s.EditElsewhere) return null;
-            if (Typing.EditKeys == s.ReadEditKeys) return null;          // לא הוקלד כלום – השינוי הגיע ממקום אחר
             if (Typing.JumpKeys != s.ReadJumpKeys) return null;          // ביטול / חיפוש והחלפה – בכל מקום במסמך
             if (s.Text.TextHash != s.Raw.Hash) return null;              // הטקסט השמור אינו הגרסה שבזיכרון (נבנית עכשיו)
             var sw = Stopwatch.StartNew();
@@ -749,9 +754,13 @@ namespace HebDocSearch.WordAddin
             long d = (long)end1 - s.ReadEnd;
 
             // התחום שבו הוקלד: מה שנרשם בין הבחירות, ועוד ההקלדה מאז הבחירה האחרונה
+            // (עריכה בלי מקלדת – הדבקה או מחיקה בעכבר – ניכרת בשינוי של אורך המסמך)
+            if (keys == s.ReadEditKeys && d == 0) { why = "no typing and the same length"; return null; }
             long lo = s.EditLo, hi = s.EditHi, slack = s.EditSlack + Math.Abs(d);
-            if (keys != s.SelKeys)
+            int places = s.EditCount;
+            if (keys != s.SelKeys || end1 != s.SelDocEnd)
             {
+                places++;
                 if (!s.SelMain) { why = "typing in the notes"; return null; }
                 long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
                 long margin = burst + Math.Abs((long)end1 - s.SelDocEnd);
@@ -760,6 +769,7 @@ namespace HebDocSearch.WordAddin
                 slack += margin + (s.SelEnd - s.SelStart);
             }
             if (hi < 0 || lo > hi) { why = "the place is not known"; return null; }
+            if (places <= 1) slack = 0;          // מקום אחד: אין עריכה אחרת שיכלה להזיז אותו
             lo = Math.Max(0, lo - slack);
             hi = Math.Min(int.MaxValue - 1, hi + slack);
             if (hi - lo > LocalLimit) { why = $"the edited area is large ({hi - lo:N0})"; return null; }
@@ -1135,6 +1145,7 @@ namespace HebDocSearch.WordAddin
             else if (ms * 2 < ReadChunkMs) r.Chunk = Math.Min(200000, r.Chunk + r.Chunk / 2);
         }
 
+        const int SettleSeconds = 6;            // עריכה בעכבר: כמה זמן המסמך צריך להיות יציב לפני העדכון
         const int ReadSliceMs = 20;             // מנה אחת של קריאת טקסט ברקע
         const int ReadChunkMs = 10;             // היעד לקריאה אחת מ-Word בתוך המנה
 
@@ -1419,7 +1430,17 @@ namespace HebDocSearch.WordAddin
                     try
                     {
                         if (WordAvailable())
-                            edited = FocusGuard.Run(() => s.Doc.Content.End != s.ReadEnd || (s.ReadSaved && !s.Doc.Saved));
+                        {
+                            edited = FocusGuard.Run(() =>
+                            {
+                                int end = s.Doc.Content.End;
+                                if (end != s.WatchEnd) { s.WatchEnd = end; s.ChangedAt = now; }
+                                return end != s.ReadEnd || (s.ReadSaved && !s.Doc.Saved);
+                            });
+                            // עריכה בלי מקלדת (הדבקה גדולה, גרירה, כמה פעולות ברצף): מעדכנים רק אחרי שאורך המסמך
+                            // לא השתנה כמה שניות – לא באמצע
+                            if (edited && (now - s.ChangedAt).TotalSeconds < SettleSeconds) edited = false;
+                        }
                     }
                     catch (COMException) { }
                 }
