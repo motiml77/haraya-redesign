@@ -73,6 +73,15 @@ class FindSpansTest(unittest.TestCase):
         self.assertEqual(find_spans([[0], [50], []], gap=None), [])
         self.assertEqual(len(find_spans([[0], [50], []], gap=None, required=2)), 1)
 
+    def test_whole_paragraph_counts_each_occurrence_for_one_word(self):
+        """"באותה פסקה": מופע שמתאים לכמה מילות חיפוש נספר רק לאחת מהן, ולכל מילה שנמצאה משויך מופע משלה."""
+        # מופע 3 מתאים לשתי המילים, מופע 20 רק לראשונה: שתיהן נמצאו – כל אחת במופע אחר
+        chain = find_spans([[3, 20], [3], []], gap=None, required=2)[0]
+        self.assertEqual(sorted(chain), [(3, 1), (20, 0)])
+        # שלוש מילים שכולן מתאימות רק לאותו מופע, ועוד שני מופעים של הראשונה: רק שתיים נמצאו באמת
+        self.assertEqual(find_spans([[5, 8, 9], [5], [5]], gap=None, required=3), [])
+        self.assertEqual(len({t for _, t in find_spans([[5, 8, 9], [5], [5]], gap=None, required=2)[0]}), 2)
+
     def test_against_brute_force(self):
         rnd = random.Random(2024)
         cases = 0

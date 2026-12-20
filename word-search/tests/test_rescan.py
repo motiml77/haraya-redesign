@@ -138,6 +138,39 @@ class OpenInWordTest(Base):
         out = ScanJob(self.db.path, {1: self.items}, {}).work()
         self.assertEqual((out.deferred, out.indexed), ([], 1))
 
+    def test_results_after_a_document_changed(self):
+        """מסמך שנערך ונקרא מחדש: הקטע שמוצג הוא מהטקסט החדש (לא מהמטמון של הישן), גם כשהמסמך התקצר;
+        ותוצאה של חיפוש קודם, שכבר לא במקום שלה, אומרת שהמסמך השתנה במקום להציג טקסט אחר או ליפול."""
+        from hebsearch.search import SEG_MATCH, STALE_TEXT, Searcher, SearchOptions
+
+        def search(word):
+            s = Searcher(self.db, 12)
+            r = s.search(word, self.db.file_ids([self.doc]), SearchOptions())
+            return s, r
+
+        def text(hit):
+            return "".join(t for t, _ in hit.snippet)
+
+        build_docx(self.doc, ["פתיחה", "כאן המילה אבטיח", "ועוד פסקה", "סיום עם המילה ענבים"])
+        self.index_all()
+        s, old = search("ענבים")
+        s.materialize(old.hits[0], old.highlight)                       # הטקסט נכנס למטמון
+        s, pending = search("אבטיח")                                    # תוצאה שעוד לא הוצגה
+        self.assertIn("ענבים", text(old.hits[0]))
+
+        self.edit_in_word(["רק פסקה אחת, עם המילה מלפפון"])              # המסמך התקצר
+        self.assertEqual(RefreshJob(self.db.path, [self.doc]).work().indexed, 1)
+        s, new = search("מלפפון")
+        hit = s.materialize(new.hits[0], new.highlight)
+        self.assertIn("מלפפון", text(hit))
+        self.assertTrue(any(k == SEG_MATCH and "מלפפון" in t for t, k in hit.snippet))
+        self.assertEqual(search("ענבים")[1].total, 0)
+        # התוצאה הישנה שעוד לא הוצגה: הפסקה שלה כבר לא קיימת
+        stale = s.materialize(pending.hits[0], pending.highlight)
+        self.assertTrue(stale.stale)
+        self.assertEqual(text(stale), STALE_TEXT)
+        self.assertEqual(s.locate(stale), ([], 0.0))
+
     def test_refresh_before_search_reads_only_if_changed(self):
         self.index_all()
         self.edit_in_word(["גרסה חדשה עם המילה זברה"])

@@ -27,6 +27,7 @@ MAX_VARIANTS = 50000
 MAX_TERMS = 12
 
 SEG_TEXT, SEG_MATCH, SEG_GAP, SEG_PARA = 0, 1, 2, 3
+STALE_TEXT = "המסמך השתנה מאז החיפוש – חפשו שוב כדי לראות את התוצאה המעודכנת"
 
 
 @dataclass
@@ -91,6 +92,7 @@ class Hit:
     snippet: list = field(default_factory=list)   # [(טקסט, סוג_קטע)]
     needle: str = ""         # הטקסט המקורי של ההתאמה (לאיתור בוורד)
     needle_offset: int = 0
+    stale: bool = False      # המסמך השתנה מאז החיפוש, והתוצאה כבר לא במקום הזה
 
     @property
     def location(self) -> str:
@@ -213,7 +215,10 @@ _vocab_cache = _VocabCache()
 class _ParaCache:
     """מטמון LRU לטקסט המפוענח של קבצים (נשמר בין חיפושים).
     מוגבל בנפח (מספר תווים כולל) ולא במספר קבצים: קובץ אחד גדול יכול להיות עשרות מגה-בייט בזיכרון,
-    ומטמון של 128 כאלה יכול לתקוע את המחשב."""
+    ומטמון של 128 כאלה יכול לתקוע את המחשב.
+
+    לכל מסמך נשמרת גם הגרסה שלו במפה (זמן שינוי, גודל, מספר פסקאות): מסמך שנערך ונקרא מחדש מקבל את
+    אותו מזהה, ובלי ההשוואה הזו הקטעים היו מוצגים מהטקסט הישן – עם הדגשה של מילה לא נכונה."""
 
     def __init__(self, max_chars=20_000_000):
         self.max_chars = max_chars
@@ -223,9 +228,10 @@ class _ParaCache:
 
     def get(self, db, fid):
         key = (db.path, fid)
+        version = db.file_version(fid)
         with self.lock:
             hit = self.data.get(key)
-            if hit is not None:
+            if hit is not None and hit[2] == version:
                 self.data.move_to_end(key)
                 return hit[0]
         paras = db.file_paras(fid)
@@ -240,11 +246,11 @@ class _ParaCache:
             old = self.data.pop(key, None)
             if old is not None:
                 self.total -= old[1]
-            self.data[key] = (val, chars)
+            self.data[key] = (val, chars, version)
             self.total += chars
             while self.total > self.max_chars and len(self.data) > 1:
-                _, (_, c) = self.data.popitem(last=False)
-                self.total -= c
+                _, old_entry = self.data.popitem(last=False)
+                self.total -= old_entry[1]
         return val
 
     def invalidate(self):
@@ -533,9 +539,17 @@ class Searcher:
             return hit
         entry = para_cache.get(self.db, hit.file_id)
         paras, numbers = entry[0], entry[1]
+        toks = self._tokens(entry, hit.para_idx) if hit.para_idx < len(paras) else []
+        # תוצאה של חיפוש קודם במסמך שנערך ונקרא מחדש מאז: המילים שנמצאו כבר לא במקום הזה. לא מציגים קטע
+        # מטקסט אחר (ולא נופלים על פסקה שכבר לא קיימת) – אומרים שהמסמך השתנה.
+        if len(hit.words) != len(hit.span) or any(p >= len(toks) or toks[p][2] != w for p, w in zip(hit.span, hit.words)):
+            hit.stale = True
+            hit.snippet = [(STALE_TEXT, SEG_TEXT)]
+            hit.needle, hit.needle_offset = "", 0
+            hit.ready = True
+            return hit
         para = paras[hit.para_idx]
         text, page, kind, note, breaks = para[:5]
-        toks = self._tokens(entry, hit.para_idx)
         span = [p for p in hit.span if p < len(toks)] or [0]
         matched = set(span)
         first, last = span[0], span[-1]
@@ -634,6 +648,8 @@ class Searcher:
         למה שוורד רואה (למשל שינויים במעקב או שדות).
         """
         self.materialize(hit)
+        if hit.stale:
+            return [], 0.0
         paras = para_cache.get(self.db, hit.file_id)[0]
         before = [p[0] for i, p in enumerate(paras)
                   if i < hit.para_idx and p[2] == hit.kind and (hit.kind == KIND_BODY or p[3] == hit.note)]

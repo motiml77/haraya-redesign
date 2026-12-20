@@ -142,8 +142,31 @@ def _phrases(positions):
 
 
 def _whole(events, n, k):
-    """"בכל מקום בפסקה": התאמה אחת – כל המופעים, אם יש לפחות k מילים שונות."""
+    """"בכל מקום בפסקה": התאמה אחת – כל המופעים, אם יש לפחות k מילים שונות.
+
+    מופע אחד יכול להתאים לכמה מילות חיפוש (עם הטיות: 'שלכם' מתאים גם ל'של' וגם ל'כמה'), אבל הוא נספר רק
+    לאחת מהן: משייכים מופע שונה לכל מילה (שידוך מרבי), ודורשים לפחות k מילים שיש להן מופע משלהן. כך
+    גם "כמה מילים נמצאו" שמוצג בתוצאה נכון."""
     covered = {t for _, terms in events for t in terms}
     if len(covered) < k or len(events) < k:
         return []
-    return [[(p, terms[0]) for p, terms in events]]
+    owner = {}                                  # מילת חיפוש → המופע ששויך לה
+
+    def assign(e, seen):
+        for t in events[e][1]:
+            if t in seen:
+                continue
+            seen.add(t)
+            if t not in owner or assign(owner[t], seen):
+                owner[t] = e
+                return True
+        return False
+
+    for e in range(len(events)):
+        if len(owner) == len(covered):
+            break
+        assign(e, set())
+    if len(owner) < k:
+        return []
+    term_of = {e: t for t, e in owner.items()}
+    return [[(p, term_of.get(e, terms[0])) for e, (p, terms) in enumerate(events)]]

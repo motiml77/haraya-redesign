@@ -360,6 +360,13 @@ class IndexDB:
         row = self.conn.execute("SELECT data FROM texts WHERE file_id=?", (file_id,)).fetchone()
         return json.loads(zlib.decompress(row[0])) if row else []
 
+    def file_version(self, file_id: int):
+        """מה שמזהה את הגרסה של המסמך שנקראה למפה (זמן השינוי, הגודל ומספר הפסקאות), או None אם אינו במפה.
+        מטמון הטקסט משווה לזה – כך מסמך שנקרא מחדש (כאן או בתוכנה אחרת שפתוחה על אותה מפה) לא מוצג
+        מהטקסט הישן."""
+        row = self.conn.execute("SELECT mtime, size, n_paras FROM files WHERE id=?", (file_id,)).fetchone()
+        return tuple(row) if row else None
+
     def stats(self):
         c = self.conn
         return {
