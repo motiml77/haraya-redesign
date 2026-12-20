@@ -59,8 +59,9 @@ def normalize_query_word(word: str) -> str:
     return "".join(p if p in WILDCARDS else normalize_word(p) for p in parts)
 
 
-def _stems(core: str):
-    """גזעים אפשריים למילת השאילתה (כולל המילה עצמה)."""
+def _stems(core: str, inner: bool = True):
+    """גזעים אפשריים למילת השאילתה (כולל המילה עצמה). inner=False – בלי הגרסאות שבהן הושמטו ו/י מאמצע
+    הגזע (ב"כתיב מלא וחסר" זה נעשה ממילא, אות אחת בכל מקום – ושני הדברים יחד מרחיבים יותר מדי)."""
     stems = {core}
     if any(c in WILDCARDS for c in core):
         return stems
@@ -70,9 +71,9 @@ def _stems(core: str):
             cands.add(core[: -len(suf)])
     for c in list(cands):
         stems.add(c)
-        inner = c[0] + "".join(ch for ch in c[1:-1] if ch not in MATRES) + c[-1] if len(c) > 2 else c
-        if len(inner) >= 3:
-            stems.add(inner)
+        bare = c[0] + "".join(ch for ch in c[1:-1] if ch not in MATRES) + c[-1] if len(c) > 2 else c
+        if inner and len(bare) >= 3:
+            stems.add(bare)
     for c in list(stems):
         # גזרת ל"ה: בנה → בנ (בנית, בונים, בניה)
         if len(c) == 3 and c.endswith("ה"):
@@ -95,6 +96,49 @@ def _letters_pattern(word: str, gap: str, edges: bool) -> str:
     return body
 
 
+def _gap_pattern(gap: str, letters: str, substitute: bool) -> str:
+    """מה שמותר במקום רצף של אותיות כתיב (ו/י, או אהו״י) בין שני עיצורים של מילת החיפוש: הרצף כפי שהוקלד,
+    בלי אות אחת ממנו, או עם אות אחת נוספת (וב"כל אהו״י" – גם אות אחת מוחלפת: מילתא ↔ מילתה)."""
+    variants = {gap}
+    for i in range(len(gap)):
+        variants.add(gap[:i] + gap[i + 1:])
+        if substitute:
+            for c in letters:
+                variants.add(gap[:i] + c + gap[i + 1:])
+    for i in range(len(gap) + 1):
+        for c in letters:
+            variants.add(gap[:i] + c + gap[i:])
+    optional = "" in variants
+    variants.discard("")
+    singles = sorted(v for v in variants if len(v) == 1)
+    parts = sorted((v for v in variants if len(v) > 1), key=lambda v: (-len(v), v))
+    if singles:
+        parts.append("[" + "".join(singles) + "]")
+    return "(?:" + "|".join(parts) + ")" + ("?" if optional else "")
+
+
+def _spelling_pattern(word: str, letters: str, substitute: bool, edges: bool) -> str:
+    """כתיב מלא וחסר: העיצורים של המילה קבועים, ובכל מקום ביניהם (ובקצוות, אם edges) אותיות הכתיב יכולות
+    להיות שונות באות אחת ממה שהוקלד. כך 'מילויי' מוצא את עצמו ואת 'מילוי' / 'מלויי', אבל לא את 'מול';
+    'שמרה' מוצא 'שמירה' ו'שומרה'."""
+    tokens, gaps = [], [""]
+    for ch in word:
+        if ch in letters:
+            gaps[-1] += ch
+        else:
+            tokens.append(ch)
+            gaps.append("")
+    out = []
+    for i, gap in enumerate(gaps):
+        edge = i == 0 or i == len(gaps) - 1
+        if gap or edges or not edge:
+            out.append(_gap_pattern(gap, letters, substitute))
+        if i < len(tokens):
+            ch = tokens[i]
+            out.append("[^\\n]*" if ch == "*" else "[^\\n]" if ch == "?" else re.escape(ch))
+    return "".join(out)
+
+
 def word_pattern(word: str, opts: MatchOptions) -> str:
     """מחזיר regex (ללא עוגנים) שמתאר את כל הצורות המותרות של המילה."""
     core = normalize_query_word(word)
@@ -103,35 +147,36 @@ def word_pattern(word: str, opts: MatchOptions) -> str:
     ahevi = AHEVI_SETS.get(opts.ahevi, "")
 
     if ahevi:
-        stripped = "".join(c for c in core if c not in ahevi)
-        if len(stripped.replace("*", "").replace("?", "")) < 2 and ahevi != AHEVI_SETS["vy"]:
-            # אחרי הסרת כל אותיות אהו״י נשארו פחות משתי אותיות (אהבה ← ב): התבנית רחבה מדי – מגבילים ל-ו/י
+        def consonants(letters):
+            return "".join(c for c in core if c not in letters and c not in WILDCARDS)
+        if len(consonants(ahevi)) < 2 and ahevi != AHEVI_SETS["vy"]:
+            # בלי אותיות אהו״י נשארות פחות משתי אותיות (אהבה ← ב): התבנית רחבה מדי – מגבילים ל-ו/י
             ahevi = AHEVI_SETS["vy"]
-            stripped = "".join(c for c in core if c not in ahevi)
-        if stripped.replace("*", "").replace("?", ""):
-            core = stripped
-        ahevi_gap = f"[{ahevi}]{{0,2}}"
-    else:
-        ahevi_gap = ""
+        if not consonants(ahevi):
+            ahevi = ""                       # מילה שכולה אותיות כתיב (הוא, היא) – כפי שהוקלדה
+    substitute = ahevi == AHEVI_SETS["all"]
+
+    def form(text, gap, edges):
+        if ahevi:
+            return _spelling_pattern(text, ahevi, substitute, edges)
+        return _letters_pattern(text, gap, edges=False)
 
     if opts.inflections:
-        stems = _stems(core)
-        gap = ahevi_gap or "[וי]?"
-        if ahevi and "ו" not in ahevi:
-            gap = f"[{''.join(sorted(set(ahevi + MATRES)))}]{{0,2}}"
-        alts = sorted({_letters_pattern(s, gap, edges=bool(ahevi)) for s in stems}, key=len, reverse=True)
+        stems = _stems(core, inner=not ahevi)
+        gap = "[וי]?"
+        alts = sorted({form(s, gap, True) for s in stems}, key=len, reverse=True)
         stem_re = "(?:" + "|".join(alts) + ")"
         pre = f"{PROCLITICS}{VERB_PREFIXES}" if opts.prefixes else VERB_PREFIXES
         pattern = f"{pre}{stem_re}{SUFFIX_RE}"
         weak = {s[1:] for s in stems if len(s) == 3 and s[0] in WEAK_FIRST}
         if weak:
-            rest = "(?:" + "|".join(_letters_pattern(w, gap, edges=False) for w in sorted(weak)) + ")"
+            rest = "(?:" + "|".join(form(w, gap, False) for w in sorted(weak)) + ")"
             fut = FUTURE_PROCLITICS if opts.prefixes else "[איתנ]"
             inf = INFINITIVE_PROCLITICS if opts.prefixes else ""
             pattern += f"|{fut}{rest}{SUFFIX_RE}|{inf}{rest}ת{SUFFIX_RE}"
         return pattern
 
-    stem_re = _letters_pattern(core, ahevi_gap, edges=bool(ahevi))
+    stem_re = form(core, "", True)
     if opts.prefixes:
         return f"{PROCLITICS}(?:{stem_re})"
     return stem_re

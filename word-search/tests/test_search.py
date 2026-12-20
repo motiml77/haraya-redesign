@@ -63,6 +63,20 @@ class MorphologyTest(unittest.TestCase):
         self.assertEqual(matches("שמרה", words, prefixes=False, ahevi="vy"), {"שמירה", "שמרה", "שומרה"})
         self.assertEqual(matches("שמרה", words, prefixes=False, ahevi="all"), set(words))
 
+    def test_ahevi_finds_the_word_itself_and_not_a_different_word(self):
+        """כתיב מלא וחסר = אות כתיב אחת יותר או פחות בכל מקום במילה. מילה עם הרבה ו/י ('מילויי') חייבת
+        למצוא את עצמה, ולא מילה אחרת שנשארים ממנה אותם עיצורים ('מול')."""
+        words = ["מילויי", "מילוי", "מלויי", "מלוי", "מול", "מיל", "מל", "מילתא", "מילתה", "ירושלים", "ירושלם"]
+        for forms in (dict(), dict(inflections=True)):
+            for ahevi in ("vy", "all"):
+                found = matches("מילויי", words, ahevi=ahevi, **forms)
+                self.assertTrue({"מילויי", "מילוי", "מלויי", "מלוי"} <= found, (forms, ahevi, found))
+                self.assertFalse({"מול", "מיל", "מל"} & found, (forms, ahevi, found))
+        self.assertEqual(matches("מול", words, prefixes=False, ahevi="vy"), {"מול", "מל"})
+        self.assertEqual(matches("ירושלים", words, prefixes=False, ahevi="vy"), {"ירושלים", "ירושלם"})
+        self.assertEqual(matches("מילתא", words, prefixes=False, ahevi="vy"), {"מילתא"})
+        self.assertEqual(matches("מילתא", words, prefixes=False, ahevi="all"), {"מילתא", "מילתה"})
+
 
 class SearchTest(unittest.TestCase):
     @classmethod
