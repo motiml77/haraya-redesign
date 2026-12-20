@@ -107,6 +107,9 @@ namespace HebDocSearch.WordAddin
             public int ReadJumpKeys;            // Typing.JumpKeys בקריאה האחרונה (ביטול / חיפוש והחלפה – קוראים הכל)
             public int LocalUpdates;            // כמה עדכונים נקודתיים היו מאז הקריאה המלאה האחרונה
             public bool FullCheck;              // הקריאה הבאה – מלאה (אימות שקט של העדכונים הנקודתיים)
+            public int Confirmed;               // כמה אימותים ברצף אישרו את העדכונים הנקודתיים
+            public bool LocalOff;               // אימות גילה שעדכון נקודתי החמיץ שינוי – במסמך הזה קוראים רק הכל
+            public DateTime LastFull;           // מתי המסמך נקרא כולו בפעם האחרונה
         }
 
         /// <summary>קריאה של טקסט המסמך במנות קצרות – כדי ש-Word לא ייעצר אף פעם ליותר מכמה אלפיות שנייה.</summary>
@@ -376,7 +379,7 @@ namespace HebDocSearch.WordAddin
             s.EditCount = 0;
             s.EditElsewhere = false;
             s.ReadJumpKeys = Typing.JumpKeys;
-            if (full) { s.LocalUpdates = 0; s.FullCheck = false; }
+            if (full) { s.LocalUpdates = 0; s.FullCheck = false; s.LastFull = DateTime.Now; }
             else s.LocalUpdates++;
         }
 
@@ -720,7 +723,7 @@ namespace HebDocSearch.WordAddin
 
         RawText TryLocal(DocState s)
         {
-            if (s.Text == null || s.Raw == null || !s.SelKnown || s.EditElsewhere) return null;
+            if (s.Text == null || s.Raw == null || !s.SelKnown || s.EditElsewhere || s.LocalOff) return null;
             if (Typing.JumpKeys != s.ReadJumpKeys) return null;          // ביטול / חיפוש והחלפה – בכל מקום במסמך
             if (s.Text.TextHash != s.Raw.Hash) return null;              // הטקסט השמור אינו הגרסה שבזיכרון (נבנית עכשיו)
             var sw = Stopwatch.StartNew();
@@ -1004,8 +1007,15 @@ namespace HebDocSearch.WordAddin
                 // אימות: המסמך לא נערך מאז העדכון הנקודתי האחרון, ולכן הקריאה המלאה צריכה לתת בדיוק אותו טקסט
                 bool same = string.Equals(s.Raw.Main, r.Raw, StringComparison.Ordinal)
                             && s.Raw.Notes.Footnotes == notes.Footnotes && s.Raw.Notes.Endnotes == notes.Endnotes;
+                if (same) s.Confirmed++;
+                else
+                {
+                    // לא אמור לקרות; אם קרה – במסמך הזה לא סומכים יותר על עדכון נקודתי (עד שייפתח מחדש)
+                    s.Confirmed = 0;
+                    s.LocalOff = true;
+                }
                 Log.Write(same ? $"local updates ({s.LocalUpdates}) confirmed by the full read"
-                               : $"local updates ({s.LocalUpdates}) MISSED a change – corrected by the full read");
+                               : $"local updates ({s.LocalUpdates}) MISSED a change – corrected by the full read; local updates are off for this document");
             }
             var result = new RawText { Main = r.Raw, Notes = notes };
             ReadDone(s, result, true);
@@ -1457,9 +1467,12 @@ namespace HebDocSearch.WordAddin
                 }
                 else if (s.Touched.Count > 0 && typing >= 3000)
                     CheckTouched(s);                              // סגנון כותרת שהוחל במקום שבו הסמן היה?
-                else if (s.LocalUpdates > 0 && typing >= 30000 && (now - s.LastRead).TotalSeconds >= 30)
+                // אחרי עדכונים נקודתיים, כשהמשתמש נח: קריאה מלאה אחת, במנות שקטות – מאמתת שלא הוחמץ שינוי.
+                // אחרי שלושה אימותים שאישרו הכל – רק פעם ב-10 דקות (העדכון הנקודתי עובד במסמך הזה).
+                if (!edited && !s.NeedsRead && !s.NeedsHeadings && s.LocalUpdates > 0 && typing >= 30000
+                    && (now - s.LastRead).TotalSeconds >= 30
+                    && (s.Confirmed < 3 || (now - s.LastFull).TotalMinutes >= 10))
                 {
-                    // אחרי עדכונים נקודתיים, כשהמשתמש נח: קריאה מלאה אחת, במנות שקטות – מאמתת שלא הוחמץ שינוי
                     s.FullCheck = true;
                     s.NeedsRead = true;
                     Wake(s, 0);
