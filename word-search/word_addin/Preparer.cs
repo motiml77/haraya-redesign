@@ -96,15 +96,20 @@ namespace HebDocSearch.WordAddin
 
             // עדכון נקודתי: אחרי הקלדה קוראים רק את הפסקאות שסביב המקומות שבהם הסמן היה, לא את כל המסמך
             public RawText Raw;                 // הטקסט כפי שנקרא בפעם האחרונה
-            public bool SelKnown, SelMain;      // הבחירה האחרונה שראינו במסמך (SelMain – בגוף המסמך, לא בהערות)
+            public bool SelKnown;               // הבחירה האחרונה שראינו במסמך
+            public int SelStory;                // איפה היא: 0 גוף המסמך, 1 הערות שוליים / סיום, 2 מקום אחר (כותרת עליונה, תיבת טקסט…)
+            public int SelUndoKeys;             // Typing.UndoKeys באותו רגע
             public int SelStart, SelEnd, SelKeys, SelDocEnd;   // איפה היא הייתה, מונה ההקשות ואורך המסמך באותו רגע
             public long EditLo = long.MaxValue, EditHi = -1;   // התחום שבו הוקלד מאז הקריאה האחרונה
             public long EditSlack;              // כמה המקומות האלה עלולים לזוז (הקלדה במקום אחר לפניהם)
             public int EditCount;               // בכמה מקומות נערך (מקום אחד – אין מה שיזיז אותו)
             public int WatchEnd = -1;           // אורך המסמך בבדיקה האחרונה, ומתי הוא השתנה – כדי לעדכן רק
             public DateTime ChangedAt;          // כשהמסמך "נרגע" (הדבקה גדולה, כמה פעולות עכבר ברצף)
-            public bool EditElsewhere;          // הוקלד במקום שלא ידוע (הערות שוליים, לפני שראינו בחירה) – קוראים הכל
-            public int ReadJumpKeys;            // Typing.JumpKeys בקריאה האחרונה (ביטול / חיפוש והחלפה – קוראים הכל)
+            // מה שלא מתעדכן נקודתית לא נקרא בזמן העבודה: המסמך נקרא כולו (במנות שקטות) רק כשהמשתמש נח חצי דקה,
+            // או כשהוא עובר לחיפוש בחלונית.
+            public bool MainStale;              // גוף המסמך השתנה במקום לא ידוע (חיפוש והחלפה, עדכון נקודתי שלא הצליח)
+            public bool NotesStale;             // הוקלד בהערות השוליים / הסיום
+            public int ReadDialogKeys;          // Typing.DialogKeys בקריאה האחרונה
             public int LocalUpdates;            // כמה עדכונים נקודתיים היו מאז הקריאה המלאה האחרונה
             public bool FullCheck;              // הקריאה הבאה – מלאה (אימות שקט של העדכונים הנקודתיים)
             public int Confirmed;               // כמה אימותים ברצף אישרו את העדכונים הנקודתיים
@@ -339,34 +344,57 @@ namespace HebDocSearch.WordAddin
                 if (s == null) return;
                 int keys = Typing.EditKeys;
                 int docEnd = s.Doc.Content.End;
-                if (!s.SelKnown && s.Text != null && keys != s.ReadEditKeys) s.EditElsewhere = true;   // הוקלד לפני שידענו איפה
+                if (!s.SelKnown && s.Text != null && keys != s.ReadEditKeys) s.MainStale = true;   // הוקלד לפני שידענו איפה
                 NoteBurst(s, keys, docEnd);
-                s.SelMain = sel.StoryType == Word.WdStoryType.wdMainTextStory;
+                Word.WdStoryType story = sel.StoryType;
+                int undo = Typing.UndoKeys;
+                bool undone = s.SelKnown && undo != s.SelUndoKeys;
+                s.SelStory = story == Word.WdStoryType.wdMainTextStory ? 0
+                           : story == Word.WdStoryType.wdFootnotesStory || story == Word.WdStoryType.wdEndnotesStory ? 1 : 2;
                 s.SelStart = sel.Start;
                 s.SelEnd = sel.End;
+                if (undone)
+                {
+                    // ביטול / חזרה: מה שהשתנה נמצא במקום שהסמן קפץ אליו – גם הוא נכנס לתחום שייקרא
+                    long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
+                    long margin = burst + Math.Abs((long)docEnd - s.SelDocEnd);
+                    if (s.SelStory == 0) AddEdit(s, s.SelStart, s.SelEnd, margin);
+                    else if (s.SelStory == 1) s.NotesStale = true;
+                }
                 s.SelKeys = keys;
+                s.SelUndoKeys = undo;
                 s.SelDocEnd = docEnd;
                 s.SelKnown = true;
             }
             catch
             {
-                // לא ידוע איפה הסמן – העדכון הבא יקרא את כל המסמך (בשקט)
-                if (s != null) { s.SelKnown = false; s.EditElsewhere = true; }
-                else foreach (var x in _docs) { x.SelKnown = false; x.EditElsewhere = true; }
+                // לא ידוע איפה הסמן – המסמך ייקרא כולו (בשקט) כשהמשתמש ינוח
+                if (s != null) { s.SelKnown = false; s.MainStale = s.NotesStale = true; }
+                else foreach (var x in _docs) { x.SelKnown = false; x.MainStale = x.NotesStale = true; }
             }
+        }
+
+        static void AddEdit(DocState s, long start, long end, long margin)
+        {
+            s.EditCount++;
+            s.EditLo = Math.Min(s.EditLo, Math.Max(0, start - margin));
+            s.EditHi = Math.Max(s.EditHi, end + margin);
+            s.EditSlack += margin + (end - start);
         }
 
         static void NoteBurst(DocState s, int keys, int docEnd)
         {
             // נערך ליד הבחירה הקודמת: הוקלד משהו, או שאורך המסמך השתנה (הדבקה / מחיקה בעכבר)
             if (!s.SelKnown || (keys == s.SelKeys && docEnd == s.SelDocEnd)) return;
-            if (!s.SelMain) { s.EditElsewhere = true; return; }        // הוקלד בהערות השוליים / הסיום
-            s.EditCount++;
+            if (s.SelStory != 0)
+            {
+                // הוקלד בהערות השוליים / הסיום – הן יתעדכנו כשהמשתמש ינוח. במקום אחר (כותרת עליונה, תיבת טקסט,
+                // הערת צד) – זה בכלל לא חלק מהטקסט שמחפשים בו.
+                if (s.SelStory == 1 && keys != s.SelKeys) s.NotesStale = true;
+                return;
+            }
             long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
-            long margin = burst + Math.Abs((long)docEnd - s.SelDocEnd);
-            s.EditLo = Math.Min(s.EditLo, Math.Max(0, s.SelStart - margin));
-            s.EditHi = Math.Max(s.EditHi, s.SelEnd + margin);
-            s.EditSlack += margin + (s.SelEnd - s.SelStart);
+            AddEdit(s, s.SelStart, s.SelEnd, burst + Math.Abs((long)docEnd - s.SelDocEnd));
         }
 
         /// <summary>הטקסט נקרא (בכל דרך): מכאן עוקבים מחדש אחרי מה שיוקלד.</summary>
@@ -377,9 +405,8 @@ namespace HebDocSearch.WordAddin
             s.EditHi = -1;
             s.EditSlack = 0;
             s.EditCount = 0;
-            s.EditElsewhere = false;
-            s.ReadJumpKeys = Typing.JumpKeys;
-            if (full) { s.LocalUpdates = 0; s.FullCheck = false; s.LastFull = DateTime.Now; }
+            s.ReadDialogKeys = Typing.DialogKeys;
+            if (full) { s.LocalUpdates = 0; s.FullCheck = false; s.LastFull = DateTime.Now; s.MainStale = s.NotesStale = false; }
             else s.LocalUpdates++;
         }
 
@@ -450,6 +477,7 @@ namespace HebDocSearch.WordAddin
         bool Fresh(DocState s)
         {
             if (s.Text == null || s.ReadEnd < 0) return false;
+            if (s.MainStale || s.NotesStale) return false;        // יש שינוי שעוד לא נקרא (מחכה שהמשתמש ינוח)
             if (Typing.Active)
             {
                 // נערך רק אם הוקלד משהו במסמך, האורך השתנה, או שמסמך שהיה שמור כבר לא שמור (עריכה בעכבר:
@@ -475,9 +503,11 @@ namespace HebDocSearch.WordAddin
         {
             var s = Find(doc);
             if (s == null || s.Text == null || s.Reading || !Typing.Active) return;
-            if (!KeysPending(s)) return;
-            // קריאה שקטה, במנות קצרות בין ההקשות – בלי לעצור את Word (ואת ההקלדה בשדה החיפוש)
+            if (!KeysPending(s) && !s.MainStale && !s.NotesStale) return;
+            // המשתמש עבר לשדה החיפוש: מעדכנים עכשיו – נקודתית, או (אם יש שינוי שחיכה) קריאה של כל המסמך במנות
+            // קצרות בין ההקשות, בלי לעצור את Word ואת ההקלדה בשדה החיפוש
             s.NeedsRead = true;
+            s.Urgent = true;
             Wake(s, 0);
         }
 
@@ -719,25 +749,37 @@ namespace HebDocSearch.WordAddin
         }
 
         // ================================================================ קריאת הטקסט
+        const string Transient = "typing during the update";
         const int LocalLimit = 400000;          // עדכון נקודתי – עד תחום כזה (במקומות במסמך); מעבר לזה קריאה מלאה
 
         RawText TryLocal(DocState s)
         {
-            if (s.Text == null || s.Raw == null || !s.SelKnown || s.EditElsewhere || s.LocalOff) return null;
-            if (Typing.JumpKeys != s.ReadJumpKeys) return null;          // ביטול / חיפוש והחלפה – בכל מקום במסמך
-            if (s.Text.TextHash != s.Raw.Hash) return null;              // הטקסט השמור אינו הגרסה שבזיכרון (נבנית עכשיו)
+            if (s.Text == null || s.MainStale) return null;
+            if (s.Raw != null && s.Text.TextHash != s.Raw.Hash) return null;   // הטקסט השמור אינו הגרסה שבזיכרון (נבנית עכשיו)
+            // חיפוש והחלפה (הקלדה בתיבת דו-שיח), מקום לא ידוע, או מסמך שעדכון נקודתי כבר החמיץ בו שינוי:
+            // אין עדכון נקודתי – המסמך ייקרא כולו כשהמשתמש ינוח
+            if (s.Raw == null || !s.SelKnown || s.LocalOff || Typing.DialogKeys != s.ReadDialogKeys)
+            {
+                s.MainStale = true;
+                return null;
+            }
             var sw = Stopwatch.StartNew();
             try
             {
                 string why;
                 RawText raw = ReadLocal(s, out why);
-                if (raw == null) Log.Write($"local update not possible ({why}) – reading the whole document quietly");
+                if (raw == null)
+                {
+                    if (why != Transient) s.MainStale = true;
+                    Log.Write($"local update not possible ({why}) – the whole document will be read when you pause, or before a search");
+                }
                 else Slow("local update", sw, 60);
                 return raw;
             }
             catch (Exception e)
             {
-                Log.Write("local update failed (" + e.Message + ") – reading the whole document quietly");
+                s.MainStale = true;
+                Log.Write("local update failed (" + e.Message + ") – the whole document will be read when you pause, or before a search");
                 return null;
             }
         }
@@ -761,17 +803,25 @@ namespace HebDocSearch.WordAddin
             if (keys == s.ReadEditKeys && d == 0) { why = "no typing and the same length"; return null; }
             long lo = s.EditLo, hi = s.EditHi, slack = s.EditSlack + Math.Abs(d);
             int places = s.EditCount;
-            if (keys != s.SelKeys || end1 != s.SelDocEnd)
+            if (s.SelStory != 0)
+            {
+                if (s.SelStory == 1 && keys != s.SelKeys) s.NotesStale = true;       // הוקלד בהערות – יתעדכנו בנפרד
+            }
+            else if (keys != s.SelKeys || end1 != s.SelDocEnd)
             {
                 places++;
-                if (!s.SelMain) { why = "typing in the notes"; return null; }
                 long burst = Math.Abs((long)unchecked(keys - s.SelKeys));
                 long margin = burst + Math.Abs((long)end1 - s.SelDocEnd);
                 lo = Math.Min(lo, s.SelStart - margin);
                 hi = Math.Max(hi, s.SelEnd + margin);
                 slack += margin + (s.SelEnd - s.SelStart);
             }
-            if (hi < 0 || lo > hi) { why = "the place is not known"; return null; }
+            if (hi < 0 || lo > hi)
+            {
+                // לא הוקלד שום דבר בגוף המסמך (רק בהערות, בכותרת עליונה או בתיבת טקסט), והאורך שלו לא השתנה
+                if (d != 0) { why = "the place is not known"; return null; }
+                return LocalDone(s, old, keys, end1, doc.Saved, sw, null, out why);
+            }
             if (places <= 1) slack = 0;          // מקום אחד: אין עריכה אחרת שיכלה להזיז אותו
             lo = Math.Max(0, lo - slack);
             hi = Math.Min(int.MaxValue - 1, hi + slack);
@@ -826,7 +876,7 @@ namespace HebDocSearch.WordAddin
             // האורך: מה שהשתנה באורך הקטע חייב להיות בדיוק מה שהשתנה באורך המסמך – אחרת נערך גם מקום אחר
             if (Places(mid) - Places(was) != d) { why = "another place was edited too"; return null; }
             if (Count(mid, '\u0002') != Count(was, '\u0002')) { why = "a note reference changed"; return null; }
-            if (doc.Content.End != end1 || Typing.EditKeys != keys) { why = "typing during the update"; return null; }
+            if (doc.Content.End != end1 || Typing.EditKeys != keys) { why = Transient; return null; }
 
             string now = main;
             if (mid != was)
@@ -847,17 +897,23 @@ namespace HebDocSearch.WordAddin
                 else newNotes.EndRefs = marks.ToArray();
             }
 
+            var result = ReferenceEquals(now, main) ? old : new RawText { Main = now, Notes = newNotes };
+            return LocalDone(s, result, keys, end1, doc.Saved, sw,
+                             $"local update: re-read {mid.Length:N0} chars (paragraphs {Math.Max(0, i0):N0}–{Math.Min(n, i1):N0} of {n:N0})", out why);
+        }
+
+        RawText LocalDone(DocState s, RawText result, int keys, int end, bool saved, Stopwatch sw, string what, out string why)
+        {
             s.ReadEditKeys = keys;
             s.KeysSeen = keys;
-            s.ReadEnd = end1;
-            s.ReadSaved = doc.Saved;
+            s.ReadEnd = end;
+            s.ReadSaved = saved;
             s.SelChanged = false;
             s.SaveEvent = false;
             s.LastRead = DateTime.Now;
             s.LastReadMs = sw.ElapsedMilliseconds;
-            var result = new RawText { Main = now, Notes = newNotes };
             ReadDone(s, result, false);
-            Log.Write($"local update: re-read {mid.Length:N0} chars (paragraphs {Math.Max(0, i0):N0}–{Math.Min(n, i1):N0} of {n:N0}) in {sw.ElapsedMilliseconds}ms, instead of {main.Length:N0}");
+            if (what != null) Log.Write($"{what} in {sw.ElapsedMilliseconds}ms, instead of {result.Main.Length:N0}");
             why = null;
             return result;
         }
@@ -941,7 +997,8 @@ namespace HebDocSearch.WordAddin
                 r = new TextRead { Keys = Typing.EditKeys };
                 r.End0 = doc.Content.End;
                 r.Saved0 = doc.Saved;
-                r.Verify = s.LocalUpdates > 0 && s.Raw != null && r.Keys == s.ReadEditKeys && r.End0 == s.ReadEnd;
+                r.Verify = s.LocalUpdates > 0 && s.Raw != null && r.Keys == s.ReadEditKeys && r.End0 == s.ReadEnd
+                           && !s.MainStale && !s.NotesStale;
                 r.StoryEnd = r.End0;
                 s.SelChanged = false;
                 s.SaveEvent = false;
@@ -1155,6 +1212,7 @@ namespace HebDocSearch.WordAddin
             else if (ms * 2 < ReadChunkMs) r.Chunk = Math.Min(200000, r.Chunk + r.Chunk / 2);
         }
 
+        const int FullIdleMs = 30000;           // קריאה של כל המסמך ברקע – רק אחרי חצי דקה בלי הקלדה
         const int SettleSeconds = 6;            // עריכה בעכבר: כמה זמן המסמך צריך להיות יציב לפני העדכון
         const int ReadSliceMs = 20;             // מנה אחת של קריאת טקסט ברקע
         const int ReadChunkMs = 10;             // היעד לקריאה אחת מ-Word בתוך המנה
@@ -1162,11 +1220,27 @@ namespace HebDocSearch.WordAddin
         /// <summary>מנה אחת של קריאת הטקסט ברקע. כשהקריאה מסתיימת – הטקסט עובר לבנייה (בתהליכון אחר).</summary>
         void BeginRead(DocState s, int budgetMs)
         {
-            if (s.FullCheck && Typing.EditKeys != s.ReadEditKeys) s.FullCheck = false;   // נערך שוב – האימות יחכה
-            if (s.Read == null && !s.FullCheck && Fresh(s)) { s.NeedsRead = s.Urgent = false; return; }
-            // קודם עדכון נקודתי: רק הפסקאות שסביב המקום שבו הוקלד. אם אי אפשר לדעת בוודאות מה השתנה – קריאה
-            // מלאה, במנות שקטות
-            RawText raw = s.Read == null && !s.FullCheck ? TryLocal(s) : null;
+            bool stale = s.MainStale || s.NotesStale;
+            RawText raw = null;
+            if (s.Read == null)
+            {
+                // קודם עדכון נקודתי: רק הפסקאות שסביב המקום שבו הוקלד. קריאה של כל המסמך (במנות שקטות) – רק
+                // בפתיחה, לאימות, או כשיש שינוי שלא ידוע איפה הוא – וגם אז לא בזמן העבודה: כשהמשתמש נח חצי
+                // דקה, או כשהוא עובר לחיפוש בחלונית (Urgent).
+                bool allowed = s.Urgent || TypingIdleMs() >= FullIdleMs;
+                if (s.FullCheck && !allowed) s.FullCheck = false;      // המשתמש חזר לעבוד – הקריאה המלאה תחכה
+                if (!s.FullCheck && !stale && Fresh(s)) { s.NeedsRead = s.Urgent = false; return; }
+                bool full = s.Text == null || s.FullCheck || (stale && allowed);
+                if (!full)
+                {
+                    raw = TryLocal(s);
+                    if (raw == null && !allowed)
+                    {
+                        s.NeedsRead = false;               // מחכה: Watch יבקש שוב כשהמשתמש ינוח
+                        return;
+                    }
+                }
+            }
             if (raw != null) { }
             else if (s.QuietFailures >= 3) raw = ReadText(s);   // (נדיר) הקריאה במנות לא עובדת במסמך הזה
             else
@@ -1454,7 +1528,7 @@ namespace HebDocSearch.WordAddin
                     }
                     catch (COMException) { }
                 }
-                if (edited)
+                if (edited && !s.MainStale)
                 {
                     // לא אחרי כל הפסקה קצרה בכתיבה: רק כשלא מקלידים 8 שניות (ובמסמך שקריאתו ארוכה – עד 30).
                     // מי שעובר לחלונית החיפוש לפני כן – מתעדכן מיד (Poke).
@@ -1465,13 +1539,15 @@ namespace HebDocSearch.WordAddin
                         Wake(s, 0);
                     }
                 }
-                else if (s.Touched.Count > 0 && typing >= 3000)
+                else if (!edited && s.Touched.Count > 0 && typing >= 3000)
                     CheckTouched(s);                              // סגנון כותרת שהוחל במקום שבו הסמן היה?
                 // אחרי עדכונים נקודתיים, כשהמשתמש נח: קריאה מלאה אחת, במנות שקטות – מאמתת שלא הוחמץ שינוי.
                 // אחרי שלושה אימותים שאישרו הכל – רק פעם ב-10 דקות (העדכון הנקודתי עובד במסמך הזה).
-                if (!edited && !s.NeedsRead && !s.NeedsHeadings && s.LocalUpdates > 0 && typing >= 30000
-                    && (now - s.LastRead).TotalSeconds >= 30
-                    && (s.Confirmed < 3 || (now - s.LastFull).TotalMinutes >= 10))
+                // וגם: שינוי שלא התעדכן נקודתית (חיפוש והחלפה, הערות שוליים…) – נקרא רק עכשיו, כשהמשתמש נח.
+                bool waiting = s.MainStale || s.NotesStale;
+                bool verify = !edited && s.LocalUpdates > 0 && (now - s.LastRead).TotalSeconds >= 30
+                              && (s.Confirmed < 3 || (now - s.LastFull).TotalMinutes >= 10);
+                if (!s.NeedsRead && !s.NeedsHeadings && typing >= FullIdleMs && (waiting || verify))
                 {
                     s.FullCheck = true;
                     s.NeedsRead = true;
