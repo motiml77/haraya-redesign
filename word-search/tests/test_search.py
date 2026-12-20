@@ -77,6 +77,47 @@ class MorphologyTest(unittest.TestCase):
         self.assertEqual(matches("מילתא", words, prefixes=False, ahevi="vy"), {"מילתא"})
         self.assertEqual(matches("מילתא", words, prefixes=False, ahevi="all"), {"מילתא", "מילתה"})
 
+    def test_spelling_is_inside_the_word_not_a_prefix_or_suffix(self):
+        """כתיב מלא וחסר לא מוסיף אות בתחילת המילה או בסופה: אלה תחיליות וסיומות ("הטיות"), לא כתיב.
+        רק א/ה בסוף מילה, ב"כל אהו״י"."""
+        words = ["סמן", "סימן", "סומן", "סימון", "יסמן", "וסמן", "סמני", "סמנו", "של", "שלו", "שלי", "שלה",
+                 "שמר", "שמרה", "אכל", "אוכל", "יאכל"]
+        self.assertEqual(matches("סמן", words, prefixes=False, ahevi="vy"), {"סמן", "סימן", "סומן", "סימון"})
+        self.assertEqual(matches("שלו", words, prefixes=False, ahevi="vy"), {"שלו"})
+        self.assertEqual(matches("שלו", words, prefixes=False, ahevi="all"), {"שלו"})
+        self.assertEqual(matches("שמר", words, prefixes=False, ahevi="vy"), {"שמר"})
+        self.assertEqual(matches("שמר", words, prefixes=False, ahevi="all"), {"שמר", "שמרה"})
+        self.assertEqual(matches("אכל", words, prefixes=False, ahevi="all"), {"אכל", "אוכל"})
+        self.assertEqual(matches("אוכל", words, prefixes=False, ahevi="vy"), {"אכל", "אוכל"})
+
+    def test_every_word_finds_itself_and_wider_options_find_more(self):
+        """שני כללים שחייבים להתקיים בכל סוגי החיפוש, לכל מילה: (1) מילה מוצאת את עצמה; (2) אפשרות רחבה
+        יותר מוצאת את כל מה שהצרה מוצאת – מדויק ⊆ אותיות שימוש ⊆ כל ההטיות, כפי שהוקלד ⊆ מלא וחסר ⊆ אהו״י."""
+        text = """
+            מילויי שמות מילוי מלוי מול מיל ביטחון בטחון השתדלות קטורת הקטורת קטרת משכן מקדש המקדש והמשכן
+            אותו איתו אותה אותיות אינדקס אינדוקס אימות אמות אמיתי אמיתיים ארוך אורך יאריכו תיאור ביאור באיור
+            מבואר להביא אומר ויאמר אמר ואומר איסור ואסור אסור הלך הלכה הליכה הולך הולכים וילך ללכת ילך תלך
+            שמר שמרה שמירה שומרה שומר שמור ירושלים ירושלם דוד דויד מצוה מצווה מצוות תפילין תפלין קידושין
+            קדושין ציצית הויה הוויה יהושע יהושוע אליהו כל כולו כולה כלי יכול יכיל סמן סימן סימון יסמן סמני
+            של שלו שלי שלה אכל אוכל יאכל מילתא מילתה תורה תורת התורה בתורתו בראשית ברא אלהים אלוקים
+            הוא היא הו יו אי או אהבה אוהב אהוב אהבת ואהבת בן בנו בני בנים בנה בנית בונים בניה
+            ירד תרד לרדת נפל יפול נתן יתן לתת עשה עשו יעשה נעשה מעשה מעשים ראה ראו יראה מראה תיראה
+            עיר עירו ערים עירוב ערוב עירובין תבשילין שבת השבת בשבת שבתות לשבת ושבת מהשבת
+            גלות הגלות גלויות גאולה הגאולה גאל יגאל נגאל גואל ישראל וישראל לישראל בישראל מישראל
+        """
+        words = sorted(set(text.split()))
+        forms = {"exact": dict(prefixes=False), "prefixes": dict(prefixes=True), "all": dict(prefixes=True, inflections=True)}
+        for word in words:
+            found = {(f, a): matches(word, words, ahevi=a, **kw) for f, kw in forms.items() for a in ("none", "vy", "all")}
+            for key, got in found.items():
+                self.assertIn(word, got, (word, key))
+            for a in ("none", "vy", "all"):
+                self.assertLessEqual(found[("exact", a)], found[("prefixes", a)], (word, a))
+                self.assertLessEqual(found[("prefixes", a)], found[("all", a)], (word, a))
+            for f in forms:
+                self.assertLessEqual(found[(f, "none")], found[(f, "vy")], (word, f))
+                self.assertLessEqual(found[(f, "vy")], found[(f, "all")], (word, f))
+
 
 class SearchTest(unittest.TestCase):
     @classmethod

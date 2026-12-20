@@ -110,6 +110,35 @@ class DocSearchTest(unittest.TestCase):
         self.assertEqual(paras_of("משכן מקדש", distance="near", near=1), [1, 3])
         self.assertEqual(paras_of("משכן מקדש", headings=False), [3])
 
+    def test_distance_and_order_options_only_widen(self):
+        """צמודות ⊆ עד N מילים ⊆ באותה פסקה, ולפי הסדר ⊆ בכל סדר – בכל צירוף של "מילים" ו"כתיב"; וכל מילה,
+        צירוף צמוד וביטוי במירכאות מוצאים את הפסקה שממנה נלקחו."""
+        paras = [{"t": "סוד הקטורת ומילויי שמות הקודש בעבודת המקדש", "h": 1},
+                 {"t": "ביטחון מול השתדלות – משכן לעומת מקדש, עבודה שבלב", "h": 2},
+                 {"t": "המקדש והמשכן: עבודת הקטורת בכל יום, שמות ומילוי השם", "h": 0},
+                 {"t": "מילוי שם הוי\"ה במילויי אלפין, ובטחון גמור בה' יתברך", "h": 0},
+                 {"t": "שמות הקודש אינם נמחקים; קדושת המקדש והמשכן לעולם", "h": 0}]
+
+        def found(q, **o):
+            r = self.svc.search({"doc": "wide", "paras": paras, "query": q, "options": o, "limit": 1000})
+            return {h["para"] for h in r["hits"]}
+        pairs = [("ומילויי", "שמות", 0), ("שמות", "הקודש", 0), ("משכן", "לעומת", 1), ("עבודת", "הקטורת", 2), ("המקדש", "והמשכן", 4)]
+        for forms in ("exact", "prefixes", "all"):
+            for spelling in ("none", "vy", "all"):
+                base = dict(forms=forms, spelling=spelling)
+                for a, b, para in pairs:
+                    self.assertIn(para, found(a, **base), (a, base))
+                    self.assertIn(para, found(f"{a} {b}", distance="adjacent", **base), (a, b, base))
+                    self.assertIn(para, found(f'"{a} {b}"', **base), (a, b, base))
+                    self.assertIn(para, found(f"{b} {a}", distance="adjacent", ordered=False, **base), (a, b, base))
+                    res = {(d, o): found(f"{a} {b}", distance=d, near=3, ordered=o, **base)
+                           for d in ("adjacent", "near", "paragraph") for o in (True, False)}
+                    for o in (True, False):
+                        self.assertLessEqual(res[("adjacent", o)], res[("near", o)], (a, b, base))
+                        self.assertLessEqual(res[("near", o)], res[("paragraph", o)], (a, b, base))
+                    for d in ("adjacent", "near", "paragraph"):
+                        self.assertLessEqual(res[(d, True)], res[(d, False)], (a, b, base))
+
     def test_quoted_phrase_and_cache(self):
         r = self.search('"איסור ייחוד"')
         self.assertTrue(r["phrase"])
