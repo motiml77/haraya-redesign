@@ -181,6 +181,16 @@ namespace HebDocSearch.WordAddin
 
         /// <summary>האימות ברקע גילה שרמות הכותרות השתנו (למשל פסקה שהפכה לכותרת בלי שהטקסט שלה השתנה).</summary>
         public event Action<Word.Document> HeadingsChanged;
+        /// <summary>גרסה חדשה של המסמך (טקסט או כותרות) מוכנה לחיפוש ברכיב העזר – החלונית מרעננת בשקט את
+        /// התוצאות המוצגות, כדי שהרשימה תמיד תתאים למסמך. בלי שום קריאה ל-Word.</summary>
+        public event Action<Word.Document> TextIndexed;
+
+        /// <summary>הגרסה האחרונה של המסמך, אם רכיב העזר כבר מוכן לחפש בה; אחרת null.</summary>
+        public DocText IndexedText(Word.Document doc)
+        {
+            var s = Find(doc);
+            return s != null && s.Text != null && !s.Reading && s.IndexedKey == s.Text.Key ? s.Text : null;
+        }
 
         public Preparer(ThisAddIn addin, HelperClient helper)
         {
@@ -1602,6 +1612,11 @@ namespace HebDocSearch.WordAddin
                                    : " (saved copy, nothing sent)";
                         Log.Write($"index {dt.Texts.Count:N0} paragraphs ({dt.Headings} headings) in {t0.ElapsedMilliseconds}ms ok={ok}{how}");
                         if (s.Text != null && s.Text.Key != s.IndexedKey && ok) BeginIndex(s, s.Text);
+                        else if (ok && _docs.Contains(s) && s.Text != null && s.Text.Key == dt.Key)
+                        {
+                            try { TextIndexed?.Invoke(s.Doc); }
+                            catch (Exception e) { Log.Error("text indexed", e); }
+                        }
                     });
                 }
                 catch (Exception e)

@@ -44,6 +44,7 @@ namespace HebDocSearch.WordAddin
         Bitmap _logo;
         Rectangle _countRect, _formsRect;
         string _countMain = "", _countSub = "", _forms = "";
+        bool _formsNote;
         bool _countWarn, _navVisible;
 
         // ----- האפשרויות -----
@@ -233,7 +234,7 @@ namespace HebDocSearch.WordAddin
                 Draw.Text(g, sub, _m.Body, new Rectangle(_countRect.Left, _countRect.Y, x - _countRect.Left, _countRect.Height), _t.TextDim);
             }
             if (!_formsRect.IsEmpty)
-                Draw.Text(g, _forms, _m.Caption, _formsRect, _t.TextFaint);
+                Draw.Text(g, _forms, _m.Caption, _formsRect, _formsNote ? _t.Warn : _t.TextFaint);
         }
 
         // ================================================================ מצבים
@@ -313,10 +314,13 @@ namespace HebDocSearch.WordAddin
             else _searchingDelay.Start();                  // חיפוש מהיר לא מהבהב "מחפש…"
         }
 
-        public void ShowResults(List<ResultItem> items, int total, string forms)
+        /// <summary>keep: אותה רשימה שהתעדכנה (עוד תוצאות נטענו, או שהמסמך השתנה) – נשארים באותו מקום.</summary>
+        /// <summary>note: בשורה שמתחת למספר התוצאות – הודעה על התוצאות (מודגשת יותר) במקום רשימת הצורות.</summary>
+        public void ShowResults(List<ResultItem> items, int total, string forms, bool keep = false, bool note = false)
         {
             _searchingDelay.Stop();
-            List.SetItems(items);
+            _formsNote = note;
+            List.SetItems(items, keep);
             List.SetMessage(null, "", null, false);
             SetForms(forms ?? "");
             _tabs.SetCount(HeadingsOnly ? 1 : 0, total);
@@ -342,9 +346,9 @@ namespace HebDocSearch.WordAddin
         }
 
         /// <summary>התוצאה הנוכחית: מסומנת ברשימה, ו"3 מתוך 16" בשורת המספר.</summary>
-        public void SetCurrent(int index, int total, ResultList.Reveal reveal = ResultList.Reveal.Nearest)
+        public void SetCurrent(int index, int total, ResultList.Reveal? reveal = ResultList.Reveal.Nearest)
         {
-            List.Select(index, reveal);
+            List.Select(index, reveal);                     // reveal null – בלי לגלול
             if (List.Count > 0 && index >= 0)
                 SetCount(_countMain, $"{index + 1:N0} מתוך {List.Count:N0}", false);
         }

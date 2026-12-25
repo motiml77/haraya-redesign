@@ -28,6 +28,12 @@ namespace HebDocSearch.WordAddin
         readonly Timer _live = new Timer { Interval = 450 };     // חיפוש תוך כדי הקלדה (כמו ב-Word)
         readonly Timer _countOther = new Timer { Interval = 700 };
         Tuple<DocText, bool, int> _pendingCount;
+        const int FirstResults = 300;                        // מה שמוצג מיד
+        const int MaxResults = 5000;                         // השאר נטען ברקע, אחרי שהחיפוש "נרגע"
+        int _total;                                          // כמה תוצאות יש בסך הכל
+        string _note = "";                                   // הודעה על התוצאות (למשל: לא צמודות – מאותה פסקה)
+        bool _loadingAll, _outlineResync;
+        string _refreshedFor;                                // הגרסה האחרונה שבשבילה התוצאות רועננו
         string _outlineKey;                                  // הגרסה שרשימת הכותרות המוצגת נבנתה ממנה
         readonly Timer _headingsRetry = new Timer { Interval = 150 };   // השלמת קריאת הכותרות במנות
         readonly Timer _readRetry = new Timer { Interval = 60 };        // המסמך מתעדכן בשקט – מחפשים כשהוא מוכן
@@ -88,7 +94,11 @@ namespace HebDocSearch.WordAddin
                 _countOther.Stop();
                 var pending = _pendingCount;
                 _pendingCount = null;
-                if (pending != null && pending.Item3 == _generation && !_busy) CountOtherMode(pending.Item1, pending.Item2, pending.Item3);
+                if (pending != null && pending.Item3 == _generation && !_busy)
+                {
+                    CountOtherMode(pending.Item1, pending.Item2, pending.Item3);
+                    LoadAll(pending.Item1, pending.Item2, pending.Item3);
+                }
             };
             _readRetry.Tick += (s, e) =>
             {
@@ -109,6 +119,7 @@ namespace HebDocSearch.WordAddin
             {
                 _addin.Preparer.HeadingsChanged += OnHeadingsChanged;
                 _addin.Preparer.CursorMoved += OnCursorMoved;
+                _addin.Preparer.TextIndexed += OnTextIndexed;
             }
             _cursorSync.Tick += (s, e) => { _cursorSync.Stop(); SyncOutlineToCursor(); };
         }
@@ -160,7 +171,9 @@ namespace HebDocSearch.WordAddin
                 if (_items[mid].Para <= para) { found = mid; lo = mid + 1; }
                 else hi = mid - 1;
             }
-            if (found < 0 || found == _current) return;
+            // (אחרי רענון של הרשימה – כותרת שנוספה או נמחקה – מספרי השורות זזו, ולכן מסמנים שוב גם אם המספר זהה)
+            if (found < 0 || (found == _current && !_outlineResync)) return;
+            _outlineResync = false;
             // כשהרשימה נפתחת – הכותרת שבה הסמן נמצא באמצע הרשימה; אחר כך, כשהסמן זז – לאמצע רק אם היא מחוץ למסך
             var reveal = _current < 0 ? ResultList.Reveal.Center : ResultList.Reveal.CenterIfHidden;
             _current = found;
@@ -172,8 +185,60 @@ namespace HebDocSearch.WordAddin
         void OnHeadingsChanged(Word.Document doc)
         {
             if (IsDisposed || !ReferenceEquals(doc, _doc) || !Visible) return;
-            if (_view.HeadingsOnly && _view.Query.Length > 0 && _lastKey != null) RunSearch();
-            else if (OutlineWanted) ShowOutline(true);
+            if (OutlineWanted) ShowOutline(true);          // תוצאות של חיפוש מתרעננות ב-OnTextIndexed
+        }
+
+        /// <summary>המסמך השתנה (טקסט או כותרות) והגרסה החדשה מוכנה לחיפוש: אם מוצגות תוצאות – מחפשים שוב בשקט,
+        /// ברכיב העזר בלבד (בלי קריאה ל-Word), והרשימה מתעדכנת במקום: בלי תוצאות של טקסט שנמחק, ועם מה שנוסף.</summary>
+        void OnTextIndexed(Word.Document doc)
+        {
+            if (IsDisposed || !ReferenceEquals(doc, _doc) || !Visible || _busy) return;
+            if (_lastKey == null || _view.Query.Length == 0 || Key() != _lastKey || _searched == null) return;
+            DocText text = _addin.Preparer.IndexedText(_doc);
+            if (text == null || text.Key == _searched.Key || text.Key == _refreshedFor) return;
+            _refreshedFor = text.Key;                                 // פעם אחת לכל גרסה (גם אם הרענון נכשל)
+            int generation = _generation;
+            string key = _lastKey;
+            bool headings = _view.HeadingsOnly;
+            try
+            {
+                _addin.Preparer.Search(_doc, Request(headings, Math.Max(FirstResults, Math.Min(_items.Count, MaxResults))), (reply, t, error) =>
+                {
+                    if (IsDisposed || generation != _generation || _busy || Key() != key) return;
+                    if (error != null || reply == null || !(reply.ContainsKey("ok") && (bool)reply["ok"])) return;
+                    _searched = text;
+                    ShowResults(reply, text, headings, true);
+                    Log.Write($"results refreshed after the document changed: {reply["total"]} hits");
+                    _pendingCount = Tuple.Create(text, headings, generation);
+                    _countOther.Stop();
+                    _countOther.Start();
+                }, text);
+            }
+            catch (Exception ex) { Log.Error("refresh results", ex); }
+        }
+
+        /// <summary>יש יותר תוצאות ממה שהוצג מיד: השאר נטען ברקע (ברכיב העזר), והרשימה מתארכת במקום.</summary>
+        void LoadAll(DocText text, bool headings, int generation)
+        {
+            int want = Math.Min(_total, MaxResults);
+            if (_loadingAll || _items.Count == 0 || _items.Count >= want || text == null) return;
+            _loadingAll = true;
+            try
+            {
+                _addin.Preparer.Search(_doc, Request(headings, want), (reply, t, error) =>
+                {
+                    _loadingAll = false;
+                    if (IsDisposed || generation != _generation || _busy) return;
+                    if (error != null || reply == null || !(reply.ContainsKey("ok") && (bool)reply["ok"])) return;
+                    ShowResults(reply, text, headings, true);
+                    Log.Write($"all results loaded: {_items.Count:N0} of {_total:N0}");
+                }, text);
+            }
+            catch (Exception ex)
+            {
+                _loadingAll = false;
+                Log.Error("load all", ex);
+            }
         }
 
         internal void FocusSearch()
@@ -192,6 +257,7 @@ namespace HebDocSearch.WordAddin
             }
             if (_addin.Preparer != null) _view.SetDocStatus(_addin.Preparer.Status(_doc));
             if (OutlineWanted && !_busy) RefreshOutline();
+            else if (_lastKey != null && !_busy) OnTextIndexed(_doc);       // (אם האירוע הוחמץ, למשל כשהחלונית הייתה סגורה)
             // רוחב החלונית: נשמר כשהמשתמש גורר את הקצה (אחרי שהגרירה נעצרה)
             if (_initialWidth == 0 && Width > 50) _initialWidth = _savedWidth = Width;
             if (Width != _lastWidth) _lastWidth = Width;                       // עדיין נגרר
@@ -279,7 +345,9 @@ namespace HebDocSearch.WordAddin
             _items = items;
             if (!same) _current = -1;
             _view.ShowOutline(items, same);
-            if (!same || _outlineDirty) _cursorSync.Start();          // מיד מסמנים איפה הסמן נמצא
+            _outlineResync = same;
+            _cursorSync.Stop();
+            _cursorSync.Start();                                      // מיד מסמנים איפה הסמן נמצא
         }
 
         // ================================================================ חיפוש
@@ -364,7 +432,7 @@ namespace HebDocSearch.WordAddin
                 bool reading = _addin.Preparer.WillRead(_doc);
                 _view.BeginSearch(reading);
                 if (reading) _view.Update();
-                _addin.Preparer.Search(_doc, Request(headings, 300), (reply, text, error) =>
+                _addin.Preparer.Search(_doc, Request(headings, FirstResults), (reply, text, error) =>
                 {
                     _busy = false;
                     if (IsDisposed) return;
@@ -421,14 +489,21 @@ namespace HebDocSearch.WordAddin
             _view.ShowMessage("", "לא ניתן לחפש", new[] { ex.Message }, true);
         }
 
-        void ShowResults(Dictionary<string, object> reply, DocText text, bool headings)
+        /// <summary>keep: אותו חיפוש שהתעדכן (עוד תוצאות נטענו, או שהמסמך השתנה) – הרשימה נשארת במקומה,
+        /// והתוצאה שסומנה נשארת מסומנת.</summary>
+        void ShowResults(Dictionary<string, object> reply, DocText text, bool headings, bool keep = false)
         {
             int total = Convert.ToInt32(reply["total"]);
             int docHeadings = Convert.ToInt32(reply["headings"]);
             int terms = reply.ContainsKey("n_terms") ? Convert.ToInt32(reply["n_terms"]) : 1;
+            string relaxed = reply.ContainsKey("relaxed") ? Convert.ToString(reply["relaxed"]) : "";
+            int required = reply.ContainsKey("required") ? Convert.ToInt32(reply["required"]) : terms;
+            string message = reply.ContainsKey("message") ? Convert.ToString(reply["message"]) : "";
             var hits = (IList)reply["hits"];
+            ResultItem marked = keep && _current >= 0 && _current < _items.Count ? _items[_current] : null;
             _items = new List<ResultItem>(hits.Count);
             _current = -1;
+            _total = total;
             string noPath = docHeadings > 0 && !headings ? "לפני הכותרת הראשונה" : "";
             foreach (Dictionary<string, object> h in hits)
             {
@@ -478,17 +553,50 @@ namespace HebDocSearch.WordAddin
                     }, false);
                 else
                 {
+                    // (כשיש כמה מילים, רכיב העזר כבר ניסה גם "באותה פסקה" וגם בלי מילה אחת – ולא נמצא כלום)
                     var tips = new List<string>();
+                    // מה שהמנוע אומר (איזו מילה לא נמצאת במסמך, מילה רחבה מדי…) – חוץ ממילה אחת שפשוט לא נמצאה
+                    if (message.Length > 0 && !(terms <= 1 && message.StartsWith("לא נמצאו במסמך")))
+                        tips.Add(message.EndsWith(".") ? message : message + ".");
                     if (_view.Forms < 2) tips.Add("אפשר להרחיב: מילים ← כל ההטיות.");
                     if (_view.Spelling == 0) tips.Add("או: מילים ← כתיב מלא וחסר.");
-                    if (_view.Distance == 0 && _view.Query.Contains(" ") && !headings) tips.Add("או: מרחק ← באותה פסקה.");
                     if (headings) tips.Add($"החיפוש היה בכותרות בלבד ({Words.Headings(docHeadings)}).");
                     _view.ShowMessage(Words.Results(0), "לא נמצאו תוצאות", tips.ToArray(), false);
                 }
                 _view.SetTabCount(headings, 0);
                 return;
             }
-            _view.ShowResults(_items, total, FormsText(reply));    // בלי לגעת בסמן במסמך
+            // לא נמצא בדיוק מה שהתבקש – מוצג הקרוב ביותר, וכתוב מה (בשורה שמתחת למספר התוצאות)
+            string unit = headings ? "כותרת" : "פסקה";
+            _note = relaxed == "paragraph" ? (_view.Distance == 0 ? "לא נמצאו צמודות" : "לא נמצאו במרחק הזה") + $" · מוצגות מאותה {unit}"
+                  : relaxed == "partial" ? $"אין {unit} עם כל המילים · מוצגות עם {required} מתוך {terms}"
+                  : "";
+            _view.ShowResults(_items, total, _note.Length > 0 ? _note : FormsText(reply), keep, _note.Length > 0);    // בלי לגעת בסמן במסמך
+            if (marked != null)
+            {
+                // התוצאה שסומנה: אותה פסקה ואותו מקום בה; ואם הפסקאות זזו – אותו קטע, הקרוב ביותר
+                int at = -1;
+                string was = SnippetText(marked);
+                for (int k = 0; k < _items.Count; k++)
+                {
+                    var it = _items[k];
+                    bool same = it.Para == marked.Para && it.Ranges.Count > 0 && marked.Ranges.Count > 0 && it.Ranges[0][0] == marked.Ranges[0][0];
+                    if (same) { at = k; break; }
+                    if (SnippetText(it) == was && (at < 0 || Math.Abs(it.Para - marked.Para) < Math.Abs(_items[at].Para - marked.Para))) at = k;
+                }
+                if (at >= 0)
+                {
+                    _current = at;
+                    _view.SetCurrent(at, _items.Count, null);          // בלי לגלול
+                }
+            }
+        }
+
+        static string SnippetText(ResultItem item)
+        {
+            var sb = new StringBuilder();
+            foreach (var seg in item.Snippet) sb.Append(seg.Text);
+            return sb.ToString();
         }
 
         static string FormsText(Dictionary<string, object> reply)
@@ -638,6 +746,7 @@ namespace HebDocSearch.WordAddin
                 {
                     _addin.Preparer.HeadingsChanged -= OnHeadingsChanged;
                     _addin.Preparer.CursorMoved -= OnCursorMoved;
+                    _addin.Preparer.TextIndexed -= OnTextIndexed;
                 }
                 _cursorSync.Dispose();
                 _headingsRetry.Stop();

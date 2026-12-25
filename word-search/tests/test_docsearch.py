@@ -139,6 +139,27 @@ class DocSearchTest(unittest.TestCase):
                     for d in ("adjacent", "near", "paragraph"):
                         self.assertLessEqual(res[(d, True)], res[(d, False)], (a, b, base))
 
+    def test_nothing_exact_shows_the_closest(self):
+        """אין תוצאה כפי שהתבקש: קודם אותן מילים בכל מקום בפסקה ("relaxed": "paragraph"), ואם אין – בשלוש
+        מילים ויותר, כל המילים חוץ מאחת ("partial", עם covered בכל תוצאה). ביטוי במירכאות – בדיוק, בלי הרחבה;
+        ושתי מילים שאחת מהן אינה במסמך – הודעה איזו חסרה, לא כל המופעים של השנייה."""
+        paras = [{"t": "משכן לעומת מקדש בעבודת ה'", "h": 2}, {"t": "המקדש עומד והמשכן נגנז", "h": 0},
+                 {"t": "עבודת המשכן במדבר סיני", "h": 0}, {"t": "סוד הקטורת", "h": 1}, {"t": "משכן מקדש", "h": 0}]
+
+        def run(q, headings=False, relax=True, **o):
+            r = self.svc.search({"doc": "closest", "paras": paras, "query": q, "headings_only": headings,
+                                 "options": o, "relax": relax})
+            return sorted({h["para"] for h in r["hits"]}), r["relaxed"], r["required"], r["message"]
+        self.assertEqual(run("משכן מקדש"), ([4], "", 2, ""))                          # יש תוצאה מדויקת – רק היא
+        self.assertEqual(run("מקדש משכן"), ([0, 1, 4], "paragraph", 2, ""))           # לא צמודות בסדר הזה
+        self.assertEqual(run("מקדש משכן", relax=False), ([], "", 2, ""))
+        self.assertEqual(run('"מקדש משכן"'), ([], "", 2, ""))
+        self.assertEqual(run("משכן מדבר קטורת"), ([2], "partial", 2, ""))             # שתיים מתוך שלוש
+        r = self.svc.search({"doc": "closest", "paras": paras, "query": "משכן מדבר קטורת"})
+        self.assertEqual((r["n_terms"], [h["covered"] for h in r["hits"]]), (3, [2]))
+        self.assertEqual(run("משכן חלום"), ([], "", 2, "לא נמצאו במסמך: חלום"))
+        self.assertEqual(run("מקדש משכן", headings=True, distance="near", near=1), ([0], "paragraph", 2, ""))
+
     def test_quoted_phrase_and_cache(self):
         r = self.search('"איסור ייחוד"')
         self.assertTrue(r["phrase"])

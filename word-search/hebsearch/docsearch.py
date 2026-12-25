@@ -29,7 +29,11 @@
      "query": "...", "options": {"forms": "prefixes", "spelling": "none", "distance": "adjacent",
      "near": 3, "ordered": true, "required": 0}, "headings_only": false, "limit": 500}
         → {"ok": true, "total": N, "shown": n, "hits": [...], "forms": [[צורה, מספר], ...],
-           "phrase": bool, "elapsed": שניות, "message": "", "headings": מספר הכותרות במסמך}
+           "phrase": bool, "elapsed": שניות, "message": "", "headings": מספר הכותרות במסמך,
+           "relaxed": "" | "paragraph" | "partial", "required": כמה מילים נדרשו}
+        כשאין אף תוצאה לחיפוש של כמה מילים (לא במירכאות), מוחזר הקרוב ביותר: אותן מילים בכל מקום בפסקה
+        ("relaxed": "paragraph"), ואם גם זה אין ויש שלוש מילים ויותר – פסקאות עם כל המילים חוץ מאחת
+        ("partial"; בכל תוצאה "covered" אומר כמה נמצאו). "relax": false בבקשה מבטל את זה.
         → {"ok": false, "need_paras": true}            כשהמסמך לא במטמון ולא נשלחו פסקאות
     hit = {"para": אינדקס הפסקה במסמך, "ranges": [[התחלה, סוף], ...] (תווים בתוך הפסקה),
            "snippet": [[טקסט, סוג], ...], "heading": "הכותרת שמעל", "path": ["כותרת 1", "כותרת 2", ...],
@@ -49,6 +53,7 @@ import uuid
 import zlib
 from array import array
 from collections import Counter, OrderedDict
+from dataclasses import replace
 
 from .extract import KIND_BODY
 from .index import INDEX_VERSION, IndexDB, pack_paras
@@ -876,6 +881,23 @@ class DocSearchService:
             return {"ok": True, "total": 0, "shown": 0, "hits": [], "forms": [], "phrase": False,
                     "elapsed": 0.0, "message": "", "headings": headings}
         found, forms, phrase, res_terms, message = idx.run(query, opts)
+        relaxed, required = "", res_terms
+        if (not found and res_terms >= 2 and not phrase and req.get("relax", True)
+                and not int(o.get("required", 0) or 0)):
+            # אין תוצאה כפי שהתבקש: מה הכי קרוב? קודם אותן מילים בלי תנאי המרחק והסדר, ואז – בלי מילה אחת.
+            # (שתי מילים שרק אחת מהן נמצאת: לא מציגים את כל המופעים שלה; ההודעה אומרת איזו מילה חסרה.)
+            wide = replace(opts, max_gap=0, whole_paragraph=True, ordered=False, min_terms=0)
+            if not opts.whole_paragraph:
+                found, forms2, _, _, _ = idx.run(query, wide)
+                if found:
+                    forms, relaxed = forms2, "paragraph"
+            if not found and res_terms >= 3:
+                found, forms2, _, _, _ = idx.run(query, replace(wide, min_terms=res_terms - 1))
+                if found:
+                    forms, relaxed, required = forms2, "partial", res_terms - 1
+        if found and relaxed:
+            message = ""
+        message = (message or "").replace("לא נמצאו במסמכים:", "לא נמצאו במסמך:")
         limit = max(1, int(req.get("limit") or 500))
         # בתוך מסמך אחד – לפי סדר הופעה במסמך כמו בחיפוש של Word, אבל ההתאמות המלאות קודם
         found.sort(key=lambda x: (-x[1].covered, x[0], x[1].span[0] if x[1].span else 0))
@@ -910,7 +932,7 @@ class DocSearchService:
         return {"ok": True, "total": len(found), "shown": len(out), "hits": out,
                 "forms": [[f, c] for f, c in forms.most_common(30)], "phrase": phrase,
                 "n_terms": res_terms, "elapsed": round(time.perf_counter() - t0, 3),
-                "message": message, "headings": headings}
+                "message": message, "headings": headings, "relaxed": relaxed, "required": required}
 
 
 def handle(service: DocSearchService, line: str, emit=None) -> dict:

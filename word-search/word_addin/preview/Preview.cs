@@ -45,6 +45,13 @@ namespace HebDocSearch.WordAddin
                             v.SetTabCount(false, 41);
                             v.SetCurrent(0, 3);
                         });
+                        Render(tag + "-10-closest", theme, scale, v =>
+                        {
+                            // לא נמצא בדיוק מה שהתבקש: מוצג הקרוב ביותר, עם הודעה מתחת למספר התוצאות
+                            v.Query = "מקדש משכן";
+                            v.ShowResults(Sample(false), 8, "לא נמצאו צמודות · מוצגות מאותה פסקה", false, true);
+                            v.SetTabCount(true, 2);
+                        });
                         Render(tag + "-8-outline", theme, scale, v =>
                         {
                             v.HeadingsOnly = true;
