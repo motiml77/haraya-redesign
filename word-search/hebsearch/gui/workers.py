@@ -147,7 +147,15 @@ class ScanJob(Job):
                                               f"{os.path.basename(path)}")
 
                 self.report(0.0, f"בונה את מפת החיפוש\n0 מתוך {total:,} מסמכים", force=True)
-                out.indexed = db.update(stale, progress=prog, cancelled=self.cancelled)
+                out.indexed = db.update(stale, progress=prog, cancelled=self.cancelled, maintain=False)
+            if not self.cancelled():
+                # ניהול המקום בדיסק (זול כשאין מה לעשות): מסמכים שכבר 30 יום אינם באף אוסף יוצאים מהמפה,
+                # מקטעים שהתרוקנו נמחקים, קטנים מתאחדים, ומקום שהתפנה חוזר לדיסק
+                db.mark_seen(all_files)
+                db.purge_unseen()
+                if stale:
+                    self.report(-1, "מסדר את מפת החיפוש…", force=True)
+                db.maintain(self.cancelled)
             rows = db.file_rows(all_files)
             out.status = {p: (r[3], r[4], r[0]) for p, r in rows.items()}
             return out
@@ -172,7 +180,7 @@ class RefreshJob(Job):
             if stale:
                 name = os.path.basename(stale[0]) if len(stale) == 1 else f"{len(stale):,} מסמכים"
                 self.report(-1, f"מעדכן מסמך שנערך ב-Word\n{name}", force=True)
-                out.indexed = db.update(stale, cancelled=self.cancelled)
+                out.indexed = db.update(stale, cancelled=self.cancelled, maintain=False)   # מהר: לפני חיפוש
             rows = db.file_rows(self.paths)
             out.status = {p: (r[3], r[4], r[0]) for p, r in rows.items()}
             return out

@@ -343,6 +343,12 @@ class Searcher:
         return occ
 
     def search(self, query, file_ids, opts: SearchOptions, cancelled=None, progress=None) -> SearchResult:
+        """file_ids: מילון מזהה_קובץ → נתיב (קבצי האוסף). כל החיפוש רואה תמונת מצב אחת של המפה – גם אם
+        באמצע נכתבים או מתאחדים מקטעים בתהליכון אחר."""
+        with self.db.reading():
+            return self._search(query, file_ids, opts, cancelled, progress)
+
+    def _search(self, query, file_ids, opts: SearchOptions, cancelled=None, progress=None) -> SearchResult:
         """file_ids: מילון מזהה_קובץ → נתיב (קבצי האוסף).
 
         progress(שבר 0..1, טקסט) – דיווח התקדמות אמיתי לפי שלבים; cancelled() – ביטול באמצע.
