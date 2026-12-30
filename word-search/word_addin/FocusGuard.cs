@@ -111,13 +111,84 @@ namespace HebDocSearch.WordAddin
             }
         }
 
+        // ---------------------------------------------------------------- המיקוד לא עוזב את החלונית
+        // קריאה של טקסט מ-Word כשהמיקוד בחלונית מעבירה אותו למסמך. להחזיר אותו אחרי כל פעולה זה לא מספיק:
+        // בזמן ההכנה המסמך נקרא במנות קצרות, עשרות פעמים בשנייה, וכל הלוך-ושוב כזה נראה כהבהוב (הסמן ושדה
+        // החיפוש בחלונית, הסימון והסמן במסמך). לכן בזמן פעולה כזו המעבר עצמו נמנע: "וו" (WH_CBT) על התהליכון
+        // של Word מסרב לכל העברת מיקוד מהחלונית – חוץ מלחיצה של המשתמש בעכבר. ההחזרה שאחרי הפעולה נשארת כגיבוי.
+        delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+
+        const int WH_CBT = 5, HCBT_SETFOCUS = 9;
+        static HookProc _cbt;                    // נשמר כדי שאוסף הזבל לא ישחרר אותו
+        static IntPtr _cbtHook;
+        static IntPtr _keep;                     // החלון שהמיקוד צריך להישאר בו בזמן הפעולה הנוכחית (אפס – אין)
+        static int _kept, _keptLogged, _keptLogAt;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll")]
+        static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll")]
+        static extern uint GetCurrentThreadId();
+
+        /// <summary>נקרא פעם אחת, בתהליכון הראשי של Word.</summary>
+        public static void Start()
+        {
+            if (_cbtHook != IntPtr.Zero) return;
+            try
+            {
+                _cbt = OnCbt;
+                _cbtHook = SetWindowsHookEx(WH_CBT, _cbt, IntPtr.Zero, GetCurrentThreadId());
+                if (_cbtHook == IntPtr.Zero)
+                    Log.Write("focus: hook not available (" + Marshal.GetLastWin32Error() + ") – the focus is returned after each action instead");
+            }
+            catch (Exception e) { Log.Error("focus hook", e); }
+        }
+
+        public static void Stop()
+        {
+            if (_cbtHook == IntPtr.Zero) return;
+            try { UnhookWindowsHookEx(_cbtHook); } catch { }
+            _cbtHook = IntPtr.Zero;
+        }
+
+        static IntPtr OnCbt(int code, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                // wParam – החלון שעומד לקבל את המיקוד. לחצן עכבר לחוץ: המשתמש לחץ שם בעצמו – לא מפריעים.
+                if (code == HCBT_SETFOCUS && _keep != IntPtr.Zero && wParam != _keep && !MouseDown)
+                {
+                    _kept++;
+                    return (IntPtr)1;            // המיקוד נשאר במקומו
+                }
+            }
+            catch { }
+            return CallNextHookEx(_cbtHook, code, wParam, lParam);
+        }
+
         public static void Run(Action action)
         {
             IntPtr before = GetFocus();
             uint input = LastInput();
+            IntPtr outer = _keep;
+            // רק כשהמיקוד באחד הפקדים של התוסף (שדה החיפוש, הרשימה): שם הוא צריך להישאר
+            _keep = _cbtHook != IntPtr.Zero && before != IntPtr.Zero && Control.FromChildHandle(before) != null ? before : IntPtr.Zero;
             try { action(); }
             finally
             {
+                _keep = outer;
+                if (_kept != _keptLogged && unchecked(Environment.TickCount - _keptLogAt) > 5000)
+                {
+                    Log.Write($"focus kept in the pane ({_kept - _keptLogged} attempts by Word to move it)");
+                    _keptLogged = _kept;
+                    _keptLogAt = Environment.TickCount;
+                }
                 // המשתמש לחץ בעכבר בזמן הפעולה (למשל במסמך, כדי להזיז את הסמן או לסמן): המיקוד עבר לשם בכוונה –
                 // לא מחזירים אותו. מחזירים רק כש-Word העביר את המיקוד בעצמו.
                 bool userClicked = LastInput() != input && MouseBusy(300);

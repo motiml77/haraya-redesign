@@ -240,6 +240,7 @@ namespace HebDocSearch.WordAddin
         // ================================================================ מצבים
         void SetCount(string main, string sub, bool warn)
         {
+            if ((main ?? "") == _countMain && (sub ?? "") == _countSub && warn == _countWarn) return;   // בלי ציור מיותר
             _countMain = main ?? "";
             _countSub = sub ?? "";
             _countWarn = warn;

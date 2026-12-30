@@ -199,6 +199,7 @@ namespace HebDocSearch.WordAddin
             _ui = new System.Windows.Forms.Control();
             IntPtr unused = _ui.Handle;          // יוצר את החלון הנסתר בתהליך הראשי
             Typing.Start();
+            FocusGuard.Start();
             Background(HeadingCache.Cleanup);    // מה שנשמר על מסמכים שלא נפתחו 3 ימים
             _timer.Tick += (s, e) => Tick();
             _timer.Start();
@@ -2145,6 +2146,7 @@ namespace HebDocSearch.WordAddin
             _timer.Stop();
             _timer.Dispose();
             Typing.Stop();
+            FocusGuard.Stop();
             foreach (var s in _docs.ToArray()) Persist(s, true);
             _docs.Clear();
             // שמירות שהתחילו כשהמסמכים נסגרו (Word נסגר): מחכים להן רגע, לפני שרכיב העזר נסגר
